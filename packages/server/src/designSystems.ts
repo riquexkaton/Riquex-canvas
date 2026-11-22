@@ -2,6 +2,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
+import { spawn } from "node:child_process";
 import {
   DesignSystemDescriptor,
   DesignSystemDescriptorSchema,
@@ -323,6 +324,7 @@ export class DesignSystemRegistry {
     description?: string;
     mode: DesignSystemMode;
     origin: DesignSystemOrigin;
+    sourceUrl?: string | null;
     sourcePrototypeId?: string | null;
     specimenPrototypeId?: string | null;
     images?: Array<{ name: string; label?: string; dataUrl: string }>;
@@ -397,6 +399,7 @@ export class DesignSystemRegistry {
       mode: effectiveMode,
       status: input.status ?? "generating",
       origin: input.origin,
+      sourceUrl: input.sourceUrl ?? null,
       sourcePrototypeId: input.sourcePrototypeId ?? null,
       specimenPrototypeId: input.specimenPrototypeId ?? null,
       referenceImages: savedReferences.map((r) => r.filePath),
@@ -425,6 +428,91 @@ export class DesignSystemRegistry {
     const created = await this.getSystem(id);
     if (!created) throw new Error("No se pudo crear el Design System.");
     return { system: created, savedReferences };
+  }
+
+  /**
+   * Runs `npx --yes designlang <url> --out <dir>` to deterministically extract
+   * real CSS variables, W3C tokens, and design-language.md from a live website.
+   * Fails gracefully (never throws) so the agent can fall back cleanly if blocked.
+   */
+  async extractWithDesignlang(
+    systemId: string,
+    sourceUrl: string,
+    mode: DesignSystemMode
+  ): Promise<{
+    ok: boolean;
+    outputDir: string;
+    designLanguageFile?: string;
+    variablesCssFile?: string;
+    tokensJsonFile?: string;
+    note?: string;
+  }> {
+    const outDir = path.join(this.systemsDir, systemId, "designlang");
+    await fsp.mkdir(outDir, { recursive: true });
+    const relOutDir = path.relative(this.store.workspaceDir, outDir) || outDir;
+    const safeOutArg = /\s/.test(relOutDir) ? `"${relOutDir}"` : relOutDir;
+    const args = ["--yes", "designlang", sourceUrl, "--out", safeOutArg];
+    if (mode === "dark") args.push("--dark");
+
+    const runResult = await new Promise<{ code: number; stderr: string }>((resolve) => {
+      let settled = false;
+      const done = (code: number, stderr: string) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve({ code, stderr });
+      };
+      const child = spawn("npx", args, {
+        cwd: this.store.workspaceDir,
+        shell: process.platform === "win32",
+        windowsHide: true
+      });
+      let stderr = "";
+      child.stderr?.on("data", (d) => {
+        stderr += String(d);
+      });
+      child.on("error", (err) => done(1, err.message));
+      child.on("close", (code) => done(code ?? 1, stderr.trim()));
+      const timer = setTimeout(() => {
+        try {
+          child.kill();
+        } catch {
+          // ignore
+        }
+        done(1, "designlang timeout (45s)");
+      }, 45000);
+    });
+
+    try {
+      const files = await fsp.readdir(outDir);
+      const findBySuffix = (suffix: string) => {
+        const hit = files.find((f) => f.toLowerCase().endsWith(suffix));
+        return hit ? normalizePosix(path.join(outDir, hit)) : undefined;
+      };
+      const designLanguageFile = findBySuffix("-design-language.md");
+      const variablesCssFile = findBySuffix("-variables.css");
+      const tokensJsonFile = findBySuffix("-design-tokens.json");
+      if (designLanguageFile || variablesCssFile || tokensJsonFile) {
+        return {
+          ok: true,
+          outputDir: normalizePosix(outDir),
+          designLanguageFile,
+          variablesCssFile,
+          tokensJsonFile
+        };
+      }
+      return {
+        ok: false,
+        outputDir: normalizePosix(outDir),
+        note: runResult.stderr || "designlang no produjo archivos de salida"
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        outputDir: normalizePosix(outDir),
+        note: err instanceof Error ? err.message : String(err)
+      };
+    }
   }
 
   async validateSystem(id: string): Promise<DesignSystemValidationReport | null> {

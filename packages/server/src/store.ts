@@ -370,7 +370,7 @@ export class CanvasStore {
     const source = await this.getPrototype(sourceId);
     if (!source) return null;
     const html = await fs.readFile(this.prototypeHtmlPath(sourceId), "utf-8").catch(() => "");
-    return this.createPrototype({
+    const created = await this.createPrototype({
       title: newTitle || `${source.title} (Copy)`,
       description: source.description,
       html,
@@ -387,6 +387,16 @@ export class CanvasStore {
           ? overrides.designSystem
           : source.designSystem ?? null
     });
+    // Preserve local assets (e.g. ./assets/*) so redesigned/duplicated frames never have broken images
+    const srcAssets = path.join(this.prototypeDir(sourceId), "assets");
+    const dstAssets = path.join(this.prototypeDir(created.id), "assets");
+    try {
+      await fs.access(srcAssets);
+      await fs.cp(srcAssets, dstAssets, { recursive: true, force: true });
+    } catch {
+      // source has no assets/ directory
+    }
+    return created;
   }
 
   async deletePrototype(id: string): Promise<boolean> {

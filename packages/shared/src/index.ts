@@ -10,6 +10,7 @@ export const VIEWPORT_DIMENSIONS: Record<Exclude<ViewportPreset, "custom">, { wi
 };
 
 export const DesignSkillSourceSchema = z.enum([
+  "bundled",
   "custom",
   "workspace",
   "claude",
@@ -94,7 +95,7 @@ export const DesignSystemRefSchema = z.object({
 });
 export type DesignSystemRef = z.infer<typeof DesignSystemRefSchema>;
 
-export const DesignSystemOriginSchema = z.enum(["prompt", "frame", "images"]);
+export const DesignSystemOriginSchema = z.enum(["prompt", "frame", "images", "url"]);
 export type DesignSystemOrigin = z.infer<typeof DesignSystemOriginSchema>;
 
 export const SampledColorClusterSchema = z.object({
@@ -143,6 +144,7 @@ export const DesignSystemDescriptorSchema = DesignSystemRefSchema.extend({
   mode: DesignSystemModeSchema.default("dark"),
   status: z.enum(["ready", "generating"]).default("ready"),
   origin: DesignSystemOriginSchema.default("prompt"),
+  sourceUrl: z.string().nullable().optional(),
   sourcePrototypeId: z.string().nullable().optional(),
   specimenPrototypeId: z.string().nullable().optional(),
   referenceImages: z.array(z.string()).default([]),
@@ -200,6 +202,7 @@ export const CreateDesignSystemInputSchema = z.object({
   origin: DesignSystemOriginSchema.default("prompt"),
   mode: DesignSystemModeSchema.default("dark"),
   prompt: z.string().optional(),
+  sourceUrl: z.string().nullable().optional(),
   sourcePrototypeId: z.string().nullable().optional(),
   images: z.array(CreateDesignSystemImageSchema).max(6).optional(),
   sampledPalette: SampledImagePaletteSchema.nullable().optional(),

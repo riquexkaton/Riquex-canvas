@@ -43,8 +43,14 @@ function formatMultiAgentRosterBlock(roster: AssignedAgentSlot[]): string[] {
 
 const HUMANIZER_COMPACT_RULES = [
   "Copy natural y directo (Humanizer): cero buzzwords de IA ('revoluciona', 'impulsado por IA', 'lleva tu X al siguiente nivel', 'solución integral', 'todo en uno', 'delve', 'tapestry', 'seamless', 'game-changer', 'elevate', 'unleash').",
-  "Prohibidos paralelismos negativos mecánicos ('No es solo X, es Y' / 'It's not just X, it's Y'), regla de tres forzada, frases de relleno introductorio y abuso de rayas largas '—' o emojis en titulares.",
+  "Prohibidos paralelismos negativos mecánicos ('No es solo X, es Y' / 'It's not just X, it's Y'), regla de tres forzada, frases de relleno introductorio y máximo 2 rayas largas '—' en todo el HTML/copy (usa '·', ':' o comas).",
   "Usa datos, etiquetas y microcopy específicos del dominio real del usuario."
+];
+
+const IMPECCABLE_ANTISLOP_GUARDRAILS = [
+  "Cero fuentes sobreusadas de IA (NO uses Inter, Roboto, Fraunces, Geist, Plus Jakarta Sans, Space Grotesk ni Instrument Sans; elige tipografías con carácter real como DM Sans, Manrope, Bricolage Grotesque, Syne, Oswald, Newsreader, IBM Plex Sans/Mono).",
+  "Máximo 2 rayas largas ('—' / '--') en todo el texto visible; evita gradient-text (`bg-clip-text`), paletas dark+indigo genéricas, emojis como iconos UI y `border-l-4` decorativo.",
+  "Gate obligatorio: al terminar ejecuta `canvas_snapshot_prototype` y confirma `mustFixBeforeFinish: false` con **0 hallazgos en Impeccable (`impeccableFindingsCount: 0`)**, **0 errores DOM/WCAG** en Desktop, Mobile 390px, 720p y 2K/4K, y **0 P0 Anti-Slop**."
 ];
 
 const RESPONSIVE_FLUID_RULES = [
@@ -451,6 +457,9 @@ export class AntigravityDispatcher {
                   ``,
                   `## Reglas de Copy Humano (Humanizer${wf.copySkill ? ` · ${wf.copySkill.skillFile}` : ""})`,
                   ...HUMANIZER_COMPACT_RULES.map((r) => `- ${r}`),
+                  ``,
+                  `## Guardrails Anti-Slop (Impeccable detect.mjs — 0 hallazgos obligatorio)`,
+                  ...IMPECCABLE_ANTISLOP_GUARDRAILS.map((r) => `- ${r}`),
                   ...(wf.recommendedViewport !== "mobile"
                     ? [
                         ``,
@@ -646,6 +655,9 @@ export class AntigravityDispatcher {
       ``,
       `## Reglas de Copy Humano (Humanizer${plan.copySkill ? ` · ${plan.copySkill.skillFile}` : ""})`,
       ...HUMANIZER_COMPACT_RULES.map((r) => `- ${r}`),
+      ``,
+      `## Guardrails Anti-Slop (Impeccable detect.mjs — 0 hallazgos obligatorio)`,
+      ...IMPECCABLE_ANTISLOP_GUARDRAILS.map((r) => `- ${r}`),
       ...(plan.recommendedViewport !== "mobile"
         ? [
             ``,
@@ -835,6 +847,12 @@ export class AntigravityDispatcher {
       ``,
       `## Brief del usuario`,
       prompt,
+      ``,
+      `## Reglas de Copy Humano (Humanizer)`,
+      ...HUMANIZER_COMPACT_RULES.map((r) => `- ${r}`),
+      ``,
+      `## Guardrails Anti-Slop (Impeccable detect.mjs — 0 hallazgos obligatorio)`,
+      ...IMPECCABLE_ANTISLOP_GUARDRAILS.map((r) => `- ${r}`),
       ...(hasDesktopTarget
         ? [
             ``,
@@ -986,6 +1004,15 @@ export class AntigravityDispatcher {
     system: DesignSystemDescriptor;
     origin: DesignSystemOrigin;
     prompt?: string;
+    sourceUrl?: string | null;
+    designlangExtraction?: {
+      ok: boolean;
+      outputDir: string;
+      designLanguageFile?: string;
+      variablesCssFile?: string;
+      tokensJsonFile?: string;
+      note?: string;
+    } | null;
     sourcePrototype?: PrototypeMeta | null;
     specimenPrototype?: PrototypeMeta | null;
     referenceImages?: Array<{ name: string; label?: string; filePath: string }>;
@@ -996,6 +1023,8 @@ export class AntigravityDispatcher {
       system,
       origin,
       prompt,
+      sourceUrl,
+      designlangExtraction,
       sourcePrototype,
       specimenPrototype,
       referenceImages = [],
@@ -1015,6 +1044,8 @@ export class AntigravityDispatcher {
     const dsAuthoringSkill =
       (await skillRegistry.resolveSkillRef("design-md")) ??
       (await skillRegistry.resolveSkillRef("design-system"));
+    const designlangSkill =
+      origin === "url" ? await skillRegistry.resolveSkillRef("designlang") : null;
     const dsAuthoringDigest = dsAuthoringSkill
       ? extractSkillContractDigest(dsAuthoringSkill.skillFile, 1100)
       : null;
@@ -1027,6 +1058,7 @@ export class AntigravityDispatcher {
       `designSystemName: "${system.name}"`,
       `mode: ${system.mode}`,
       `origin: ${origin}`,
+      ...(sourceUrl ? [`sourceUrl: ${sourceUrl}`] : []),
       `tokensFile: ${system.tokensFile}`,
       `tokensUrl: ${system.tokensUrl}`,
       `systemMetaFile: ${systemMetaFile}`,
@@ -1037,6 +1069,28 @@ export class AntigravityDispatcher {
             `designSystemGuideSkillFile: ${dsAuthoringSkill.skillFile}`
           ]
         : []),
+      ...(designlangSkill
+        ? [
+            `designlangSkillId: ${designlangSkill.id}`,
+            `designlangSkillFile: ${designlangSkill.skillFile}`
+          ]
+        : []),
+      ...(designlangExtraction?.ok
+        ? [
+            `designlangOutputDir: ${designlangExtraction.outputDir}`,
+            ...(designlangExtraction.designLanguageFile
+              ? [`designlangMarkdownFile: ${designlangExtraction.designLanguageFile}`]
+              : []),
+            ...(designlangExtraction.variablesCssFile
+              ? [`designlangVariablesCssFile: ${designlangExtraction.variablesCssFile}`]
+              : []),
+            ...(designlangExtraction.tokensJsonFile
+              ? [`designlangTokensJsonFile: ${designlangExtraction.tokensJsonFile}`]
+              : [])
+          ]
+        : designlangExtraction && !designlangExtraction.ok
+          ? [`designlangCliNote: ${designlangExtraction.note || "CLI no devolvió archivos; ejecuta npx designlang o inspecciona la URL directamente."}`]
+          : []),
       ...(sourcePrototype
         ? [
             `sourcePrototypeId: ${sourcePrototype.id}`,
@@ -1102,17 +1156,25 @@ export class AntigravityDispatcher {
             ``
           ]
         : []),
-      origin === "images"
-        ? [
-            `1. **Inspección multimodal obligatoria:** abre TODAS las imágenes de referencia listadas arriba en paralelo con \`read_file\`.`,
-            `   - Ancla tus colores en los **hex reales muestreados** arriba (descarta colores que pertenezcan únicamente a fotografías o ilustraciones dentro de la captura).`,
-            referenceImages.length > 1
-              ? `   - **Síntesis multi-imagen:** separa lo invariante que define al sistema en todas las capturas (tokens globales) de detalles propios de una sola pantalla.`
-              : `   - Extrae las 6 dimensiones completas: (a) paleta semántica + bordes + estados, (b) tipografía y Google Font real equivalente con \`@import\`, (c) radios y elevación/sombras, (d) ritmo espacial y densidad, (e) anatomía de componentes vistos (botones, inputs, cards, chips, navegación), (f) reglas Do / Don't.`
-          ].join("\n")
-        : origin === "frame" && sourcePrototype
-          ? `1. Lee \`sourcePrototypeFile\` (${this.store.prototypeHtmlPath(sourcePrototype.id)}) para extraer sus colores, tipografías, radios, superficies y patrones reales.`
-          : `1. Define una identidad visual distintiva y coherente según el brief (paleta con contraste WCAG AA+, tipografía con personalidad, escala, radios y elevación).`,
+      origin === "url" && sourceUrl
+        ? designlangExtraction?.ok
+          ? [
+              `1. **Extracción real desde URL con \`designlang\` (${sourceUrl}):** lee \`designlangMarkdownFile\` y \`designlangVariablesCssFile\` / \`designlangTokensJsonFile\` ya extraídos por el servidor (y \`designlangSkillFile\` si necesitas comandos adicionales) para mapear con exactitud la paleta, tipografía, radios, sombras y componentes reales del sitio a nuestros tokens \`--ds-*\`.`
+            ].join("\n")
+          : [
+              `1. **Extracción desde URL con \`designlang\` (${sourceUrl}):** lee \`designlangSkillFile\` y ejecuta \`npx --yes designlang "${sourceUrl}" --out "${designlangExtraction?.outputDir || path.join(path.dirname(system.tokensFile), "designlang").replace(/\\/g, "/")}"${system.mode === "dark" ? " --dark" : ""}\` para extraer los tokens reales del sitio (si el sitio bloquea automatización, inspecciona su identidad visual y sintetiza los tokens con rigor sin inventar estilos genéricos).`
+            ].join("\n")
+        : origin === "images"
+          ? [
+              `1. **Inspección multimodal obligatoria:** abre TODAS las imágenes de referencia listadas arriba en paralelo con \`read_file\`.`,
+              `   - Ancla tus colores en los **hex reales muestreados** arriba (descarta colores que pertenezcan únicamente a fotografías o ilustraciones dentro de la captura).`,
+              referenceImages.length > 1
+                ? `   - **Síntesis multi-imagen:** separa lo invariante que define al sistema en todas las capturas (tokens globales) de detalles propios de una sola pantalla.`
+                : `   - Extrae las 6 dimensiones completas: (a) paleta semántica + bordes + estados, (b) tipografía y Google Font real equivalente con \`@import\`, (c) radios y elevación/sombras, (d) ritmo espacial y densidad, (e) anatomía de componentes vistos (botones, inputs, cards, chips, navegación), (f) reglas Do / Don't.`
+            ].join("\n")
+          : origin === "frame" && sourcePrototype
+            ? `1. Lee \`sourcePrototypeFile\` (${this.store.prototypeHtmlPath(sourcePrototype.id)}) para extraer sus colores, tipografías, radios, superficies y patrones reales.`
+            : `1. Define una identidad visual distintiva y coherente según el brief (paleta con contraste WCAG AA+, tipografía con personalidad, escala, radios y elevación).`,
       `2. Escribe \`tokensFile\` (${system.tokensFile}) incluyendo \`@import\` de las Google Fonts necesarias y variables CSS limpias bajo \`:root\`: \`--ds-bg\`, \`--ds-bg-subtle\`, \`--ds-surface\`, \`--ds-surface-high\`, \`--ds-ink\`, \`--ds-ink-2\`, \`--ds-ink-muted\`, \`--ds-accent\`, \`--ds-on-accent\`, \`--ds-accent-2\`, \`--ds-border\`, \`--ds-border-strong\`, \`--ds-success\`, \`--ds-warn\`, \`--ds-danger\`, \`--ds-radius-sm\`, \`--ds-radius\`, \`--ds-radius-lg\`, \`--ds-shadow-sm\`, \`--ds-shadow-md\`, \`--ds-font-display\`, \`--ds-font-sans\`, \`--ds-font-mono\`. Garantiza contraste **WCAG AA >= 4.5:1** en \`ink/bg\`, \`ink/surface\` y \`on-accent/accent\`.`,
       `3. Actualiza \`systemMetaFile\` (${systemMetaFile}) conservando \`referenceImages\` y \`sampledPalette\`, poniendo \`"status": "ready"\`, una \`"description"\` clara de 1 frase y los valores reales exactos en \`"preview"\` (\`bg\`, \`surface\`, \`ink\`, \`accent\`, \`accent2\`, \`fontDisplay\`, \`fontSans\`, \`fontMono\`, \`radius\` en hex/CSS válidos).`,
       `4. Escribe \`docFile\` (${system.docFile}) con la especificación completa: paleta con roles, escala tipográfica, geometría/sombras, densidad, anatomía de componentes y Do's & Don'ts.`,

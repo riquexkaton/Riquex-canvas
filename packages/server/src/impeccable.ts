@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   IMPECCABLE_COMMANDS,
   type ImpeccableFinding,
@@ -10,12 +11,20 @@ import {
 } from "@riquex/shared";
 import { CanvasStore } from "./store.js";
 
+const __impDirname = path.dirname(fileURLToPath(import.meta.url));
+
 function resolveImpeccableRoot(): string {
-  const home = process.env.USERPROFILE || process.env.HOME || "C:\\Users\\Windows 11 Pro";
+  const home = process.env.USERPROFILE || process.env.HOME || "";
   const candidates = [
-    path.join(home, ".claude", "skills", "impeccable"),
-    path.join(home, ".gemini", "antigravity", "skills", "impeccable"),
-    path.join(home, ".agents", "skills", "impeccable")
+    path.resolve(__impDirname, "..", "..", "..", "bundled-skills", "impeccable"),
+    path.resolve(__impDirname, "..", "..", "..", "antigravity-plugin", "skills", "impeccable"),
+    ...(home
+      ? [
+          path.join(home, ".claude", "skills", "impeccable"),
+          path.join(home, ".gemini", "antigravity", "skills", "impeccable"),
+          path.join(home, ".agents", "skills", "impeccable")
+        ]
+      : [])
   ];
   for (const candidate of candidates) {
     if (fs.existsSync(path.join(candidate, "SKILL.md"))) {

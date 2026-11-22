@@ -5,6 +5,7 @@ import {
   AppWindow,
   CheckCircle2,
   Focus,
+  Globe,
   ImagePlus,
   Loader2,
   Palette,
@@ -81,6 +82,7 @@ export function CreateDesignSystemModal() {
   const [name, setName] = useState("");
   const [mode, setMode] = useState<DesignSystemMode>("dark");
   const [prompt, setPrompt] = useState("");
+  const [sourceUrl, setSourceUrl] = useState("");
   const [sourcePrototypeId, setSourcePrototypeId] = useState("");
   const [refImages, setRefImages] = useState<RefImageItem[]>([]);
   const [sampledPalette, setSampledPalette] = useState<SampledImagePalette | null>(null);
@@ -117,6 +119,7 @@ export function CreateDesignSystemModal() {
       );
       setMode("dark");
       setPrompt("");
+      setSourceUrl("");
       setRefImages([]);
       setSampledPalette(null);
       setCreateSpecimenFrame(true);
@@ -248,6 +251,10 @@ export function CreateDesignSystemModal() {
       showToast("Adjunta o pega (Ctrl+V) al menos 1 imagen de referencia.", "warn");
       return;
     }
+    if (origin === "url" && !sourceUrl.trim()) {
+      showToast("Ingresa la URL del sitio web para extraer su Design System.", "warn");
+      return;
+    }
 
     setSaving(true);
     try {
@@ -259,6 +266,7 @@ export function CreateDesignSystemModal() {
           origin,
           mode,
           prompt: prompt.trim() || undefined,
+          sourceUrl: origin === "url" ? sourceUrl.trim() : null,
           sourcePrototypeId: origin === "frame" ? sourcePrototypeId : null,
           images:
             origin === "images"
@@ -363,12 +371,13 @@ export function CreateDesignSystemModal() {
 
             {designSystemModal.mode === "create" ? (
               <form onSubmit={handleCreate} className="mt-4 flex flex-col gap-3.5">
-                <div className="os-squircle grid grid-cols-3 gap-1 rounded-[16px] bg-[var(--cs-surface)] p-1">
+                <div className="os-squircle grid grid-cols-4 gap-1 rounded-[16px] bg-[var(--cs-surface)] p-1">
                   {(
                     [
-                      { id: "prompt" as const, label: "Desde Prompt", icon: Sparkles },
-                      { id: "frame" as const, label: "De un Frame", icon: AppWindow },
-                      { id: "images" as const, label: "Desde Imágenes", icon: ImagePlus }
+                      { id: "prompt" as const, label: "Prompt", icon: Sparkles },
+                      { id: "url" as const, label: "Desde URL", icon: Globe },
+                      { id: "frame" as const, label: "De Frame", icon: AppWindow },
+                      { id: "images" as const, label: "Imágenes", icon: ImagePlus }
                     ] as const
                   ).map(({ id, label, icon: Icon }) => (
                     <button
@@ -428,6 +437,45 @@ export function CreateDesignSystemModal() {
                     </div>
                   </div>
                 </div>
+
+                {origin === "url" && (
+                  <div>
+                    <label className="mb-1.5 block text-[11px] font-medium text-[var(--cs-ink-2)]">
+                      URL del sitio existente (extraído con designlang)
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={sourceUrl}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setSourceUrl(val);
+                        if (!name.trim()) {
+                          try {
+                            const host = new URL(
+                              /^https?:\/\//i.test(val.trim()) ? val.trim() : `https://${val.trim()}`
+                            ).hostname.replace(/^www\./i, "");
+                            if (host.includes(".")) {
+                              const base = host.split(".")[0];
+                              if (base && base.length >= 2) {
+                                setName(`${base.charAt(0).toUpperCase()}${base.slice(1)} System`);
+                              }
+                            }
+                          } catch {
+                            // wait until valid domain
+                          }
+                        }
+                      }}
+                      placeholder="https://linear.app"
+                      className="os-squircle w-full rounded-[14px] bg-[var(--cs-surface)] px-3.5 py-2.5 font-mono text-[12.5px] text-[var(--cs-ink)] placeholder:text-[var(--cs-ink-3)] outline-none focus:bg-[var(--cs-surface-high)]"
+                    />
+                    <p className="mt-1.5 text-[10.5px] text-[var(--cs-ink-3)]">
+                      Extrae colores, tipografía, radios, sombras y patrones reales del sitio usando{" "}
+                      <span className="font-mono text-[var(--cs-ink-2)]">designlang</span> y los mapea a tokens{" "}
+                      <span className="font-mono text-[var(--cs-ink-2)]">--ds-*</span>.
+                    </p>
+                  </div>
+                )}
 
                 {origin === "frame" && (
                   <div>
@@ -591,22 +639,26 @@ export function CreateDesignSystemModal() {
 
                 <div>
                   <label className="mb-1.5 block text-[11px] font-medium text-[var(--cs-ink-2)]">
-                    {origin === "images"
-                      ? "Notas opcionales (ej. qué priorizar o ignorar de las capturas)"
-                      : origin === "frame"
-                        ? "Ajustes opcionales al extraer"
-                        : "Describe la identidad visual, paleta, fuentes y componentes"}
+                    {origin === "url"
+                      ? "Notas opcionales (ej. qué secciones o modo priorizar del sitio)"
+                      : origin === "images"
+                        ? "Notas opcionales (ej. qué priorizar o ignorar de las capturas)"
+                        : origin === "frame"
+                          ? "Ajustes opcionales al extraer"
+                          : "Describe la identidad visual, paleta, fuentes y componentes"}
                   </label>
                   <textarea
-                    rows={origin === "images" ? 2 : 4}
+                    rows={origin === "images" || origin === "url" ? 2 : 4}
                     value={prompt}
                     onChange={(e) => setPrompt(e.target.value)}
                     placeholder={
-                      origin === "images"
-                        ? "Ej. Usa el fondo y botones de la captura 1, y el estilo de tablas de la captura 2. Ignora los colores de las fotos…"
-                        : origin === "frame"
-                          ? "Ej. Mantén la paleta exacta, formaliza una escala de 6 tamaños y define variantes de botones e inputs…"
-                          : "Ej. Design system minimalista editorial cálido: fondo marfil papel #f7f4ee, tinta grafito #141311, acento terracota #d94e2a, Instrument Serif + Bricolage Grotesque…"
+                      origin === "url"
+                        ? "Ej. Captura fielmente el tema oscuro, los botones y la escala tipográfica; ignora los banners promocionales…"
+                        : origin === "images"
+                          ? "Ej. Usa el fondo y botones de la captura 1, y el estilo de tablas de la captura 2. Ignora los colores de las fotos…"
+                          : origin === "frame"
+                            ? "Ej. Mantén la paleta exacta, formaliza una escala de 6 tamaños y define variantes de botones e inputs…"
+                            : "Ej. Design system minimalista editorial cálido: fondo marfil papel #f7f4ee, tinta grafito #141311, acento terracota #d94e2a, Newsreader + Bricolage Grotesque…"
                     }
                     className="os-squircle w-full resize-none rounded-[16px] bg-[var(--cs-surface)] px-3.5 py-3 text-[13px] leading-relaxed text-[var(--cs-ink)] placeholder:text-[var(--cs-ink-3)] outline-none focus:bg-[var(--cs-surface-high)]"
                   />

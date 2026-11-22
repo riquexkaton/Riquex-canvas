@@ -75,7 +75,7 @@ export type SkillModalState =
 export type DesignSystemModalState =
   | {
       mode: "create";
-      origin?: "prompt" | "frame" | "images";
+      origin?: "prompt" | "frame" | "images" | "url";
       sourcePrototypeId?: string | null;
     }
   | {

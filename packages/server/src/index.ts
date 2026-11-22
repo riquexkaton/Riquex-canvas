@@ -550,6 +550,23 @@ app.post("/api/design-systems", async (c) => {
   if (input.origin === "images" && (!input.images || input.images.length === 0)) {
     return c.json({ error: "Adjunta al menos 1 imagen de referencia para extraer el Design System." }, 400);
   }
+  const normalizedUrl = input.sourceUrl?.trim() || "";
+  if (input.origin === "url") {
+    try {
+      const parsedUrl = new URL(
+        /^https?:\/\//i.test(normalizedUrl) ? normalizedUrl : `https://${normalizedUrl}`
+      );
+      if (!parsedUrl.hostname) throw new Error("invalid");
+    } catch {
+      return c.json({ error: "Ingresa una URL válida (ej. https://linear.app)." }, 400);
+    }
+  }
+  const cleanSourceUrl =
+    input.origin === "url"
+      ? /^https?:\/\//i.test(normalizedUrl)
+        ? normalizedUrl
+        : `https://${normalizedUrl}`
+      : null;
 
   const conversationId =
     input.conversationId?.trim() ||
@@ -571,6 +588,7 @@ app.post("/api/design-systems", async (c) => {
     description: input.description,
     mode: input.mode,
     origin: input.origin,
+    sourceUrl: cleanSourceUrl,
     sourcePrototypeId: sourcePrototype?.id ?? null,
     images: input.images,
     sampledPalette: input.sampledPalette ?? null,
@@ -595,9 +613,11 @@ app.post("/api/design-systems", async (c) => {
       html: buildGeneratingPlaceholderHtml(
         `Style Guide — ${system.name}`,
         input.prompt?.trim() ||
-          (input.origin === "images"
-            ? `Extrayendo paleta real, tipografía y componentes de ${savedReferences.length} ${savedReferences.length === 1 ? "imagen" : "imágenes"}…`
-            : `Extrayendo tokens y componentes de ${sourcePrototype?.title || system.name}…`),
+          (input.origin === "url" && cleanSourceUrl
+            ? `Extrayendo el Design Language real de ${cleanSourceUrl} con designlang…`
+            : input.origin === "images"
+              ? `Extrayendo paleta real, tipografía y componentes de ${savedReferences.length} ${savedReferences.length === 1 ? "imagen" : "imágenes"}…`
+              : `Extrayendo tokens y componentes de ${sourcePrototype?.title || system.name}…`),
         `Design System (${system.name})`
       ),
       viewport: "desktop",
@@ -614,15 +634,26 @@ app.post("/api/design-systems", async (c) => {
     });
     broadcast({ type: "prototype:updated", prototype: specimenPrototype });
     broadcast({ type: "canvas:focus", prototypeId: specimenPrototype.id });
-    snapshots.setReviewing(specimenPrototype.id, true, `Creando DS "${system.name}"…`);
+    snapshots.setReviewing(
+      specimenPrototype.id,
+      true,
+      input.origin === "url" ? `Extrayendo ${cleanSourceUrl}…` : `Creando DS "${system.name}"…`
+    );
   }
 
   broadcast({ type: "design-systems:updated", timestamp: Date.now() });
+
+  const designlangExtraction =
+    input.origin === "url" && cleanSourceUrl
+      ? await designSystems.extractWithDesignlang(system.id, cleanSourceUrl, input.mode)
+      : null;
 
   const dispatchResult = await dispatcher.dispatchCreateDesignSystem({
     conversationId,
     system,
     origin: input.origin,
+    sourceUrl: cleanSourceUrl,
+    designlangExtraction,
     prompt: input.prompt,
     sourcePrototype,
     specimenPrototype,

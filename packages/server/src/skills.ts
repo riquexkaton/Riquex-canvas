@@ -2,7 +2,14 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
+
+const __skillsDirname = path.dirname(fileURLToPath(import.meta.url));
+const BUNDLED_SKILLS_CANDIDATES = [
+  path.resolve(__skillsDirname, "..", "..", "..", "bundled-skills"),
+  path.resolve(__skillsDirname, "..", "..", "..", "antigravity-plugin", "skills")
+];
 import {
   DesignSkillDescriptor,
   DesignSkillOrigin,
@@ -112,6 +119,15 @@ const CURATED_DESIGN_SKILLS: CuratedSkillDef[] = [
     skillFlag: "emil-design-eng",
     repoUrl: "https://github.com/emilkowalski/skills",
     matchIds: ["emil-design-eng", "emilkowalski"]
+  },
+  {
+    id: "designlang",
+    name: "Designlang (Extract URL)",
+    tagline: "Extrae el Design System real (colores, fuentes, radios, sombras y tokens W3C) de cualquier sitio web existente.",
+    packageSpec: "Manavarya09/design-extract",
+    skillFlag: "extract-design",
+    repoUrl: "https://github.com/Manavarya09/design-extract",
+    matchIds: ["extract-design", "designlang", "design-extract"]
   }
 ];
 
@@ -320,6 +336,12 @@ export class DesignSkillRegistry {
     const roots: Array<{ dir: string; source: DesignSkillSource }> = [
       { dir: this.workspaceSkillsDir, source: "workspace" }
     ];
+    for (const bundled of BUNDLED_SKILLS_CANDIDATES) {
+      if (fs.existsSync(bundled)) {
+        roots.push({ dir: bundled, source: "bundled" });
+        break;
+      }
+    }
     if (home) {
       roots.push(
         { dir: path.join(home, ".claude", "skills"), source: "claude" },

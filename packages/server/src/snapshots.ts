@@ -410,6 +410,15 @@ export class SnapshotBroker {
       if (antiSlopReport.p0Count > 0) {
         blockingReasons.push(`Hallazgos Anti-Slop P0 (${antiSlopReport.p0Count})`);
       }
+      if (scan.findings.length > 0) {
+        const names = scan.findings
+          .slice(0, 4)
+          .map((f) => f.antipattern)
+          .join(", ");
+        blockingReasons.push(
+          `Hallazgos Impeccable Anti-Slop (${scan.findings.length}: ${names})`
+        );
+      }
 
       const mustFixBeforeFinish = blockingReasons.length > 0;
       const domIssueCount =
@@ -418,11 +427,15 @@ export class SnapshotBroker {
           (acc, r) => acc + countDomIssues(r.domHealth, r.key === "mobile"),
           0
         );
+      const effectiveScore = Math.max(
+        0,
+        antiSlopReport.score - scan.findings.length * 10
+      );
 
       const updatedProto = await this.store.updatePrototype(proto.id, {
         lastAudit: {
-          score: antiSlopReport.score,
-          p0Count: antiSlopReport.p0Count,
+          score: effectiveScore,
+          p0Count: antiSlopReport.p0Count + scan.findings.length,
           p1Count: antiSlopReport.p1Count,
           domIssueCount,
           mustFix: mustFixBeforeFinish,
