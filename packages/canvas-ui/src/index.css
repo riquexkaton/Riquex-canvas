@@ -1,0 +1,126 @@
+@import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
+
+@theme {
+  --font-sans: "Google Sans Flex", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "Google Sans Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Caelestia Shell — Dynamic Material 3 Expressive OKLCH Tonal Engine */
+:root {
+  color-scheme: dark;
+  --cs-hue: 290;
+  --cs-chroma: 0.0828;
+
+  /* Harmonized Dark Tonal Surfaces (perceptually uniform across all 360° hues) */
+  --cs-shell: oklch(0.185 calc(var(--cs-chroma) * 0.28) var(--cs-hue));
+  --cs-canvas: oklch(0.152 calc(var(--cs-chroma) * 0.24) var(--cs-hue));
+  --cs-surface: oklch(0.228 calc(var(--cs-chroma) * 0.34) var(--cs-hue));
+  --cs-surface-high: oklch(0.278 calc(var(--cs-chroma) * 0.42) var(--cs-hue));
+  --cs-surface-highest: oklch(0.335 calc(var(--cs-chroma) * 0.48) var(--cs-hue));
+  --cs-outline: oklch(0.86 calc(var(--cs-chroma) * 0.55) var(--cs-hue) / 0.12);
+  --cs-outline-strong: oklch(0.86 calc(var(--cs-chroma) * 0.65) var(--cs-hue) / 0.26);
+
+  /* Tonal Typography */
+  --cs-ink: oklch(0.935 calc(var(--cs-chroma) * 0.22) var(--cs-hue));
+  --cs-ink-2: oklch(0.735 calc(var(--cs-chroma) * 0.34) var(--cs-hue));
+  --cs-ink-3: oklch(0.545 calc(var(--cs-chroma) * 0.30) var(--cs-hue));
+
+  /* Expressive Primary & Secondary Containers */
+  --cs-primary: oklch(0.875 calc(var(--cs-chroma) * 1.15) var(--cs-hue));
+  --cs-primary-strong: oklch(0.96 calc(var(--cs-chroma) * 0.32) var(--cs-hue));
+  --cs-on-primary: oklch(0.195 calc(var(--cs-chroma) * 0.55) var(--cs-hue));
+  --cs-secondary-container: oklch(0.355 calc(var(--cs-chroma) * 0.65) var(--cs-hue));
+  --cs-on-secondary: oklch(0.925 calc(var(--cs-chroma) * 0.45) var(--cs-hue));
+
+  /* Semantic accents (used sparingly — never spammed as dots) */
+  --cs-mint: oklch(0.86 0.115 156);
+  --cs-amber: oklch(0.86 0.125 86);
+  --cs-coral: oklch(0.74 0.145 24);
+  --cs-sky: oklch(0.84 0.105 240);
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--cs-shell);
+  color: var(--cs-ink);
+  font-family: var(--font-sans);
+  letter-spacing: -0.01em;
+}
+
+.os-squircle {
+  corner-shape: squircle;
+}
+
+/* Caelestia vertical rotated label in Left Shell Rail */
+.cs-vertical-text {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+}
+
+/* React Flow tonal canvas */
+.react-flow__background {
+  background-color: var(--cs-canvas);
+}
+
+.react-flow__node.selected {
+  box-shadow: none;
+}
+
+/* Custom M3 Expressive range sliders for Hue & Tint Intensity */
+.cs-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 12px;
+  border-radius: 999px;
+  outline: none;
+  cursor: pointer;
+}
+
+.cs-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--cs-primary-strong);
+  border: 2.5px solid var(--cs-shell);
+  transition: transform 0.14s ease;
+}
+
+.cs-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+}
+
+.cs-hue-track {
+  background: linear-gradient(
+    to right,
+    oklch(0.78 0.13 0),
+    oklch(0.78 0.13 60),
+    oklch(0.78 0.13 120),
+    oklch(0.78 0.13 180),
+    oklch(0.78 0.13 240),
+    oklch(0.78 0.13 300),
+    oklch(0.78 0.13 360)
+  );
+}
+
+/* Subtle M3 scrollbar */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--cs-outline-strong);
+  border-radius: 999px;
+}

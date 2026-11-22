@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "riquex-canvas": {
+      "command": "C:\\nvm4w\\nodejs\\node.exe",
+      "args": [
+        "C:\\Users\\Windows 11 Pro\\Documents\\Riquex\\riquex-canvas-design\\packages\\server\\dist\\mcp-stdio.js"
+      ],
+      "env": {
+        "RIQUEX_WORKSPACE_DIR": "C:\\Users\\Windows 11 Pro\\Documents\\Riquex\\riquex-canvas-design"
+      }
+    }
+  }
+}

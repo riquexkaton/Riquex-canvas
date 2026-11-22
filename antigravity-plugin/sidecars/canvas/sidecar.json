@@ -1,0 +1,18 @@
+{
+  "command": "node",
+  "args": ["start.mjs"],
+  "restart_policy": "always",
+  "display_name": "Riquex Canvas",
+  "description": "Panel lateral interactivo estilo Claude Design con canvas infinito, múltiples prototipos en vivo, inspector DOM (@medv/finder + @zumer/snapdom) y comentarios conectados a Antigravity.",
+  "has_web_ui": true,
+  "ui_config": {
+    "display_name": "Riquex Canvas",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "Riquex Canvas"
+      }
+    ]
+  }
+}

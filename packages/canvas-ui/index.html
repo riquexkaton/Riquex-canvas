@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="es" class="dark" style="background:#14131a;color:#e6e1f0;">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Riquex Canvas Design — Antigravity</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Google+Sans+Flex:ROND,opsz,slnt,wdth,wght@0..100,6..144,-10..0,92..100,100..1000&family=Google+Sans+Code:ital,wght@0,300..800;1,300..800&display=swap"
+    />
+    <script>
+      window.addEventListener("error", function (e) {
+        var r = document.getElementById("root");
+        if (r && r.textContent && r.textContent.indexOf("Cargando") !== -1) {
+          r.style.color = "#f28b82";
+          r.style.padding = "24px";
+          r.style.whiteSpace = "pre-wrap";
+          r.style.fontFamily = "monospace";
+          r.textContent = "Error al cargar Riquex Canvas:\n" + (e.message || e.error || "Error desconocido");
+        }
+      });
+    </script>
+    <script src="./preload.js"></script>
+  </head>
+  <body style="margin:0;background:#14131a;color:#e6e1f0;overflow:hidden;" class="bg-[#14131a] text-[#e6e1f0] antialiased overflow-hidden">
+    <div id="root" style="width:100vw;height:100vh;background:#14131a;display:flex;align-items:center;justify-content:center;color:#938fa8;font-family:'Google Sans Flex',-apple-system,BlinkMacSystemFont,sans-serif;font-size:12px;">
+      Cargando Riquex Canvas…
+    </div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,16 @@
+{
+  "name": "@riquex/bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/index.ts --bundle --format=iife --minify --target=es2022 --outfile=dist/inspector-bridge.js"
+  },
+  "dependencies": {
+    "@medv/finder": "^4.0.2",
+    "@zumer/snapdom": "^3.8.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

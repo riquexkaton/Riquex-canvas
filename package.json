@@ -1,0 +1,20 @@
+{
+  "name": "riquex-canvas-design",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build": "pnpm --filter @riquex/shared build && pnpm --filter @riquex/bridge build && pnpm --filter @riquex/canvas-ui build && pnpm --filter @riquex/server build",
+    "dev:server": "pnpm --filter @riquex/server dev",
+    "dev:ui": "pnpm --filter @riquex/canvas-ui dev",
+    "start": "node packages/server/dist/index.js"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}

@@ -1,0 +1,10 @@
+node_modules
+dist
+.canvas/
+.impeccable/
+prototypes/
+design-system/systems/
+*.log
+.DS_Store
+.env
+.env.*

@@ -1,0 +1,254 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import {
+  AppWindow,
+  Crosshair,
+  Maximize2,
+  Monitor,
+  RefreshCw,
+  Smartphone,
+  Tablet,
+  X
+} from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
+import { useCanvasStore } from "../store/canvasStore";
+import { apiUrl } from "../lib/api";
+import { M3_EASE_EFFECTS, M3_SPRING_FAST, M3_SPRING_SPATIAL } from "../lib/motion";
+import { ConcaveCorner } from "./ConcaveCorner";
+import { Tooltip } from "./Tooltip";
+
+type PlayerViewport = "full" | "desktop" | "tablet" | "mobile";
+
+const PLAYER_VIEWPORTS: Array<{
+  id: PlayerViewport;
+  label: string;
+  width: string;
+  icon: typeof Maximize2;
+}> = [
+  { id: "full", label: "Pantalla completa", width: "100%", icon: Maximize2 },
+  { id: "desktop", label: "Desktop (1200px)", width: "1200px", icon: Monitor },
+  { id: "tablet", label: "Tablet (768px)", width: "768px", icon: Tablet },
+  { id: "mobile", label: "Mobile (390px)", width: "390px", icon: Smartphone }
+];
+
+export function InteractivePlayerModal() {
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const [viewport, setViewport] = useState<PlayerViewport>("full");
+
+  const {
+    playingPrototypeId,
+    prototypes,
+    allComments,
+    mode,
+    reloadTokens,
+    setPlayingPrototypeId,
+    setMode,
+    bumpReload
+  } = useCanvasStore(
+    useShallow((s) => ({
+      playingPrototypeId: s.playingPrototypeId,
+      prototypes: s.prototypes,
+      allComments: s.comments,
+      mode: s.mode,
+      reloadTokens: s.reloadTokens,
+      setPlayingPrototypeId: s.setPlayingPrototypeId,
+      setMode: s.setMode,
+      bumpReload: s.bumpReload
+    }))
+  );
+
+  const prototype = useMemo(
+    () =>
+      playingPrototypeId
+        ? prototypes.find((p) => p.id === playingPrototypeId) ?? null
+        : null,
+    [playingPrototypeId, prototypes]
+  );
+
+  const reloadToken = prototype ? reloadTokens[prototype.id] ?? 0 : 0;
+
+  const comments = useMemo(
+    () => (prototype ? allComments.filter((c) => c.prototypeId === prototype.id) : []),
+    [allComments, prototype]
+  );
+
+  // Reset default viewport when switching which prototype is playing
+  useEffect(() => {
+    if (!prototype) return;
+    if (prototype.viewport === "mobile") setViewport("mobile");
+    else if (prototype.viewport === "tablet") setViewport("tablet");
+    else setViewport("full");
+  }, [prototype?.id]);
+
+  // Sync bridge mode (interact vs DOM pick) with the live interactive iframe
+  useEffect(() => {
+    if (!prototype) return;
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    const bridgeMode = mode === "pick" ? "pick" : "interact";
+    win.postMessage({ type: "rq:set-mode", mode: bridgeMode, prototypeId: prototype.id }, "*");
+    const selectors = comments
+      .filter((c) => c.anchorType === "dom" && c.dom?.selector)
+      .map((c) => ({ commentId: c.id, selector: c.dom!.selector }));
+    win.postMessage({ type: "rq:track-selectors", selectors }, "*");
+  }, [mode, comments, prototype, reloadToken]);
+
+  const isPicking = mode === "pick";
+  const activeVp = PLAYER_VIEWPORTS.find((v) => v.id === viewport) || PLAYER_VIEWPORTS[0];
+
+  return (
+    <AnimatePresence>
+      {prototype && (
+        <motion.div
+          key={`player-${prototype.id}`}
+          initial={{ opacity: 0, scale: 0.985 }}
+          animate={{ opacity: 1, scale: 1 }}
+          exit={{ opacity: 0, scale: 0.985 }}
+          transition={M3_EASE_EFFECTS}
+          className="absolute inset-0 z-40 flex flex-col overflow-hidden bg-[var(--cs-canvas)]"
+        >
+          {/* Welded Top Caelestia Control Notch for Interactive Play Mode */}
+          <div className="pointer-events-none absolute left-0 right-0 top-0 z-50 flex justify-center">
+            <motion.div
+              initial={{ y: -24, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={{ y: -20, opacity: 0 }}
+              transition={M3_SPRING_SPATIAL}
+              className="pointer-events-auto relative"
+            >
+              <ConcaveCorner
+                position="top-left"
+                size={16}
+                className="absolute -left-[16px] -top-[1px]"
+              />
+              <ConcaveCorner
+                position="top-right"
+                size={16}
+                className="absolute -right-[16px] -top-[1px]"
+              />
+
+              <div className="os-squircle flex h-[40px] items-center gap-2 rounded-b-[20px] bg-[var(--cs-shell)] px-3">
+                {/* Frame Title */}
+                <div className="flex max-w-[180px] items-center gap-2 pr-1">
+                  <AppWindow className="h-3.5 w-3.5 shrink-0 text-[var(--cs-primary)]" />
+                  <span className="truncate text-[11.5px] font-medium text-[var(--cs-ink)]">
+                    {prototype.title}
+                  </span>
+                </div>
+
+                <span className="h-4 w-px bg-[var(--cs-outline)]" />
+
+                {/* Responsive Viewport Switcher */}
+                <div className="flex items-center gap-0.5 rounded-full bg-[var(--cs-surface)] p-0.5">
+                  {PLAYER_VIEWPORTS.map(({ id, label, icon: Icon }) => {
+                    const active = viewport === id;
+                    return (
+                      <Tooltip key={id} label={label} placement="bottom">
+                        <button
+                          type="button"
+                          onClick={() => setViewport(id)}
+                          className={`relative flex h-6 w-7 items-center justify-center rounded-full transition-colors ${
+                            active
+                              ? "text-[var(--cs-on-primary)]"
+                              : "text-[var(--cs-ink-2)] hover:text-[var(--cs-ink)]"
+                          }`}
+                        >
+                          {active && (
+                            <motion.span
+                              layoutId="player-vp-pill"
+                              transition={M3_SPRING_FAST}
+                              className="absolute inset-0 rounded-full bg-[var(--cs-primary)]"
+                            />
+                          )}
+                          <Icon className="relative z-10 h-3 w-3" />
+                        </button>
+                      </Tooltip>
+                    );
+                  })}
+                </div>
+
+                <span className="h-4 w-px bg-[var(--cs-outline)]" />
+
+                {/* Comment DOM Element Toggle Right Inside Play Mode */}
+                <Tooltip
+                  label={isPicking ? "Volver a interactuar" : "Comentar un elemento"}
+                  description="Señala cualquier parte de la página viva para pedir cambios"
+                  shortcut="C"
+                  placement="bottom"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setMode(isPicking ? "interact" : "pick")}
+                    className={`flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-medium transition-colors ${
+                      isPicking
+                        ? "bg-[var(--cs-primary)] text-[var(--cs-on-primary)]"
+                        : "bg-[var(--cs-surface)] text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                    }`}
+                  >
+                    <Crosshair className="h-3 w-3" />
+                    <span>{isPicking ? "Señalando" : "Comentar"}</span>
+                  </button>
+                </Tooltip>
+
+                {/* Reload Interactive State */}
+                <Tooltip label="Reiniciar vista" placement="bottom">
+                  <button
+                    type="button"
+                    onClick={() => bumpReload(prototype.id)}
+                    className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--cs-ink-2)] transition-colors hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  </button>
+                </Tooltip>
+
+                {/* Exit Back to Canvas */}
+                <Tooltip label="Volver al canvas" shortcut="ESC" placement="bottom">
+                  <button
+                    type="button"
+                    onClick={() => setPlayingPrototypeId(null)}
+                    className="flex h-7 items-center gap-1 rounded-full bg-[var(--cs-surface-high)] px-2.5 text-[11px] font-medium text-[var(--cs-ink)] transition hover:bg-[var(--cs-surface-highest)]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    <span>Salir</span>
+                  </button>
+                </Tooltip>
+              </div>
+            </motion.div>
+          </div>
+
+          {/* Interactive Live Webpage Stage */}
+          <div
+            className={`flex flex-1 items-center justify-center overflow-hidden ${
+              viewport === "full" ? "p-0" : "px-6 pb-6 pt-14"
+            }`}
+          >
+            <motion.div
+              layout
+              transition={M3_SPRING_SPATIAL}
+              style={{
+                width: activeVp.width,
+                maxWidth: "100%",
+                height: "100%"
+              }}
+              className={`relative overflow-hidden bg-[var(--cs-canvas)] ${
+                viewport === "full"
+                  ? "rounded-none"
+                  : "os-squircle rounded-[30px] border border-[var(--cs-outline-strong)]"
+              }`}
+            >
+              <iframe
+                ref={iframeRef}
+                data-player-prototype-id={prototype.id}
+                key={`player-${prototype.id}-${reloadToken}`}
+                src={apiUrl(`preview/${prototype.id}/?v=${reloadToken}`)}
+                title={`${prototype.title} — Interactivo`}
+                className="h-full w-full border-0 bg-[var(--cs-canvas)]"
+                sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"
+              />
+            </motion.div>
+          </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
