@@ -31,8 +31,40 @@ const REQUIRED_DS_TOKENS = [
   "--ds-border",
   "--ds-radius",
   "--ds-font-display",
-  "--ds-font-sans"
+  "--ds-font-sans",
+  "--ds-font-mono"
 ] as const;
+
+function oklchToRgb(l: number, c: number, hDeg: number): { r: number; g: number; b: number } {
+  const hRad = (hDeg * Math.PI) / 180;
+  const a = c * Math.cos(hRad);
+  const b = c * Math.sin(hRad);
+
+  const l_ = l + 0.3963377774 * a + 0.2158037573 * b;
+  const m_ = l - 0.1055613458 * a - 0.0638541728 * b;
+  const s_ = l - 0.0894841775 * a - 1.291485548 * b;
+
+  const l3 = l_ * l_ * l_;
+  const m3 = m_ * m_ * m_;
+  const s3 = s_ * s_ * s_;
+
+  const linR = +4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3;
+  const linG = -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3;
+  const linB = -0.0041960863 * l3 - 0.7034186147 * m3 + 1.707614701 * s3;
+
+  const toSrgb = (v: number) => {
+    const clamped = Math.max(0, Math.min(1, v));
+    return clamped <= 0.0031308
+      ? 12.92 * clamped
+      : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
+  };
+
+  return {
+    r: Math.round(toSrgb(linR) * 255),
+    g: Math.round(toSrgb(linG) * 255),
+    b: Math.round(toSrgb(linB) * 255)
+  };
+}
 
 function parseHexColor(raw: string): { r: number; g: number; b: number } | null {
   const clean = raw.trim();
@@ -55,6 +87,14 @@ function parseHexColor(raw: string): { r: number; g: number; b: number } | null 
       g: Number(rgbMatch[2]),
       b: Number(rgbMatch[3])
     };
+  }
+  const oklchMatch = clean.match(/^oklch\(\s*([\d.]+)(%?)\s+([\d.]+)\s+([\d.]+)/i);
+  if (oklchMatch) {
+    const rawL = Number(oklchMatch[1]);
+    const l = oklchMatch[2] === "%" ? rawL / 100 : rawL;
+    const c = Number(oklchMatch[3]);
+    const h = Number(oklchMatch[4]);
+    return oklchToRgb(l, c, h);
   }
   return null;
 }
@@ -242,7 +282,12 @@ export class DesignSystemRegistry {
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
       const sys = await this.getSystem(entry.name);
-      if (sys) systems.push(sys);
+      if (sys) {
+        if (sys.status === "ready") {
+          sys.validation = await this.validateSystem(sys.id);
+        }
+        systems.push(sys);
+      }
     }
 
     systems.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -393,6 +438,7 @@ export class DesignSystemRegistry {
       id: "required-tokens",
       label: "Tokens obligatorios",
       ok: missingTokens.length === 0,
+      severity: "blocking",
       detail:
         missingTokens.length === 0
           ? `Todos los ${REQUIRED_DS_TOKENS.length} tokens base presentes`
@@ -411,6 +457,7 @@ export class DesignSystemRegistry {
         id: "contrast-ink-bg",
         label: "Contraste texto / fondo",
         ok: inkBgRatio >= 4.5,
+        severity: "blocking",
         detail: `${inkBgRatio.toFixed(2)}:1 (${inkBgRatio >= 4.5 ? "WCAG AA OK" : "Requiere >= 4.5:1"})`
       });
     }
@@ -421,6 +468,7 @@ export class DesignSystemRegistry {
         id: "contrast-ink-surface",
         label: "Contraste texto / superficie",
         ok: inkSurfaceRatio >= 4.5,
+        severity: "blocking",
         detail: `${inkSurfaceRatio.toFixed(2)}:1 (${inkSurfaceRatio >= 4.5 ? "WCAG AA OK" : "Requiere >= 4.5:1"})`
       });
     }
@@ -432,19 +480,118 @@ export class DesignSystemRegistry {
           id: "contrast-on-accent",
           label: "Contraste botón primario",
           ok: accentRatio >= 4.5,
+          severity: "blocking",
           detail: `${accentRatio.toFixed(2)}:1 (${accentRatio >= 4.5 ? "WCAG AA OK" : "Requiere >= 4.5:1"})`
         });
       }
     }
 
-    const failed = checks.filter((c) => !c.ok).length;
-    const score = Math.max(0, Math.round(100 - missingTokens.length * 8 - failed * 18));
+    // Check webfont @import if non-system fonts are declared
+    const declaredFonts = `${vars["--ds-font-display"] ?? ""} ${vars["--ds-font-sans"] ?? ""}`;
+    const usesOnlySystemFonts =
+      /^(system-ui|-apple-system|georgia|serif|sans-serif|monospace|ui-monospace|segoe ui|arial|helvetica|times|,\s*|\s)+$/i.test(
+        declaredFonts.replace(/["']/g, "").trim()
+      );
+    const hasFontImport = /@import\s+url\(|@font-face\s*\{/i.test(files.tokensCss);
+    checks.push({
+      id: "webfonts",
+      label: "Fuentes / @import en tokens.css",
+      ok: usesOnlySystemFonts || hasFontImport,
+      severity: "warning",
+      detail: hasFontImport
+        ? "@import / @font-face declarado en tokens.css"
+        : usesOnlySystemFonts
+          ? "Usa fuentes de sistema"
+          : "Se declaran fuentes custom sin @import url(...) en tokens.css"
+    });
+
+    // Check DESIGN.md completeness & Google Stitch `design-md` 5-section semantic structure
+    const docTrimmed = files.designMd.trim();
+    const docDims: Array<{ label: string; re: RegExp }> = [
+      { label: "Atmósfera/Tema", re: /\b(atm[oó]sfera|atmosphere|theme|tema|est[eé]tica|mood|filosof)\b/i },
+      { label: "Paleta y Roles", re: /\b(paleta|palette|color|colores|roles)\b/i },
+      { label: "Tipografía", re: /\b(tipograf|typography|fuente|font)\b/i },
+      { label: "Componentes", re: /\b(component|bot[oó]n|button|card|tarjeta|input)\b/i },
+      { label: "Layout/Espaciado", re: /\b(layout|espaciado|spacing|grid|margen|margin|densidad|density|do'?s|principios)\b/i }
+    ];
+    const missingDocDims = docDims.filter((d) => !d.re.test(docTrimmed)).map((d) => d.label);
+    const docHasExactCodes = /(#[0-9a-f]{3,6}|oklch\()/i.test(docTrimmed);
+    const docOk = docTrimmed.length >= 300 && missingDocDims.length === 0 && docHasExactCodes;
+    checks.push({
+      id: "design-doc",
+      label: "Contrato semántico DESIGN.md (design-md)",
+      ok: docOk,
+      severity: "blocking",
+      detail: docOk
+        ? `${docTrimmed.length} chars · 5 pilares design-md + códigos exactos`
+        : docTrimmed.length < 300
+          ? `DESIGN.md demasiado breve (${docTrimmed.length} chars; requiere >= 300)`
+          : !docHasExactCodes
+            ? "DESIGN.md debe incluir códigos de color exactos (#hex / oklch) junto a sus nombres descriptivos"
+            : `Faltan pilares de design-md en DESIGN.md: ${missingDocDims.join(", ")}`
+    });
+
+    // Check metadata status & description
+    const metaOk =
+      files.system.status === "ready" && files.system.description.trim().length >= 12;
+    checks.push({
+      id: "system-meta",
+      label: "Metadatos system.json",
+      ok: metaOk,
+      severity: "blocking",
+      detail: metaOk
+        ? `status: ready · descripción definida`
+        : files.system.status !== "ready"
+          ? `status sigue en "${files.system.status}" (debe ser "ready")`
+          : "Falta description concisa (>= 12 chars) en system.json"
+    });
+
+    // Check specimen prototype if linked
+    if (files.system.specimenPrototypeId) {
+      const specHtmlPath = this.store.prototypeHtmlPath(files.system.specimenPrototypeId);
+      const specHtml = await fsp.readFile(specHtmlPath, "utf-8").catch(() => "");
+      const specReady =
+        specHtml.length > 400 &&
+        !specHtml.includes('data-rq-loader="true"') &&
+        specHtml.includes(files.system.tokensUrl);
+      checks.push({
+        id: "specimen-styleguide",
+        label: "Style Guide vivo en canvas",
+        ok: specReady,
+        severity: "blocking",
+        detail: specReady
+          ? `Style Guide "${files.system.specimenPrototypeId}" enlazado a tokens.css`
+          : specHtml.includes('data-rq-loader="true"')
+            ? "El frame Style Guide sigue en estado loader"
+            : `El Style Guide debe enlazar ${files.system.tokensUrl}`
+      });
+    }
+
+    const blockingReasons = checks
+      .filter((c) => !c.ok && c.severity === "blocking")
+      .map((c) => `${c.label}: ${c.detail}`);
+    const warningCount = checks.filter((c) => !c.ok && c.severity === "warning").length;
+    const score = Math.max(
+      0,
+      Math.round(100 - missingTokens.length * 6 - blockingReasons.length * 16 - warningCount * 6)
+    );
+
     return {
-      ok: failed === 0,
+      ok: blockingReasons.length === 0,
+      mustFixBeforeFinish: blockingReasons.length > 0,
       score,
+      blockingReasons,
       missingTokens: [...missingTokens],
       checks
     };
+  }
+
+  async extractTokensSummary(id: string, maxChars = 900): Promise<string | null> {
+    const files = await this.readSystemFiles(id);
+    if (!files || !files.tokensCss.trim()) return null;
+    const rootMatch = files.tokensCss.match(/:root\s*\{[\s\S]*?\}/i);
+    const block = (rootMatch ? rootMatch[0] : files.tokensCss).trim();
+    return block.length > maxChars ? `${block.slice(0, maxChars)}\n/* ... */` : block;
   }
 
   async readSystemFiles(id: string): Promise<{

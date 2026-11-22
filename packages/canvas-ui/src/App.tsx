@@ -12,6 +12,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useCanvasSocket } from "./hooks/useCanvasSocket";
 import { useCanvasStore } from "./store/canvasStore";
 import { ArtboardNode, type ArtboardFlowNode } from "./components/ArtboardNode";
+import { AgentCursorsLayer } from "./components/AgentCursorsLayer";
 import { CommentPinsLayer } from "./components/CommentPinsLayer";
 import { CommentPopover } from "./components/CommentPopover";
 import { CommentThreadPopover } from "./components/CommentThreadPopover";
@@ -25,6 +26,7 @@ import { InteractivePlayerModal } from "./components/InteractivePlayerModal";
 import { NewPrototypeModal } from "./components/NewPrototypeModal";
 import { CreateSkillModal } from "./components/CreateSkillModal";
 import { CreateDesignSystemModal } from "./components/CreateDesignSystemModal";
+import { ClarificationModal } from "./components/ClarificationModal";
 import { apiFetch } from "./lib/api";
 import { applyAccentToRoot } from "./lib/color";
 
@@ -352,6 +354,7 @@ export default function App() {
             color="var(--cs-outline)"
           />
           <CommentPinsLayer />
+          <AgentCursorsLayer />
         </ReactFlow>
 
         {/* Empty state when scoped to an unlinked conversation */}
@@ -393,7 +396,10 @@ export default function App() {
         />
         <CreateSkillModal />
         <CreateDesignSystemModal />
+        <ClarificationModal />
       </div>
+      {/* Full-width zero-height portal host inside #root so tooltips & dropdowns inherit Google Sans Flex without shrinking */}
+      <div id="cs-portal-root" className="fixed left-0 top-0 z-[130] h-0 w-screen" />
     </div>
   );
 }

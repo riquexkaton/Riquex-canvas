@@ -696,7 +696,7 @@ export function CreateDesignSystemModal() {
                       <div className="os-squircle flex flex-wrap items-center justify-between gap-2 rounded-[14px] bg-[var(--cs-surface)] px-3 py-2 text-[10.5px]">
                         <span className="inline-flex items-center gap-1.5 font-medium text-[var(--cs-ink)]">
                           {validation.ok ? (
-                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                            <CheckCircle2 className="h-3.5 w-3.5 text-[var(--cs-primary)]" />
                           ) : (
                             <AlertTriangle className="h-3.5 w-3.5 text-[var(--cs-amber)]" />
                           )}

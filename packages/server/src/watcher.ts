@@ -3,11 +3,13 @@ import path from "node:path";
 import chokidar from "chokidar";
 import { WsEvent } from "@riquex/shared";
 import { CanvasStore } from "./store.js";
+import type { AgentPresenceManager } from "./agents.js";
 
 export function startPrototypeWatcher(
   store: CanvasStore,
   broadcast: (event: WsEvent) => void,
-  uiDistDir?: string
+  uiDistDir?: string,
+  agents?: AgentPresenceManager
 ) {
   const debounceMap = new Map<string, NodeJS.Timeout>();
   let uiReloadTimer: NodeJS.Timeout | null = null;
@@ -17,7 +19,8 @@ export function startPrototypeWatcher(
     store.prototypesDir,
     store.designSystemDir,
     store.workspaceSkillsDir,
-    store.commentsFile
+    store.commentsFile,
+    store.clarificationsFile
   ];
   if (resolvedUiIndex) {
     watchTargets.push(resolvedUiIndex);
@@ -52,6 +55,16 @@ export function startPrototypeWatcher(
       void store.listComments().then((comments) => {
         for (const comment of comments) {
           broadcast({ type: "comment:updated", comment });
+        }
+      });
+      return;
+    }
+
+    // If clarifications.json was updated externally (e.g., via stdio MCP server), sync pending clarifications
+    if (normalized === path.resolve(store.clarificationsFile)) {
+      void store.listClarifications().then((sessions) => {
+        for (const clarification of sessions) {
+          broadcast({ type: "clarification:updated", clarification });
         }
       });
       return;
@@ -138,6 +151,17 @@ export function startPrototypeWatcher(
                 reviewing: true,
                 label: "Elaborando…"
               });
+              void agents?.touchPrototypeActivity(prototypeId, "thinking", "Preparando frame…");
+            } else {
+              void agents?.touchPrototypeActivity(prototypeId, "editing", "Escribiendo diseño…");
+              if (meta.lastAudit && !meta.lastAudit.stale) {
+                const marked = await store.updatePrototype(prototypeId, {
+                  lastAudit: { ...meta.lastAudit, stale: true }
+                });
+                if (marked) {
+                  broadcast({ type: "prototype:updated", prototype: marked });
+                }
+              }
             }
           }
         }

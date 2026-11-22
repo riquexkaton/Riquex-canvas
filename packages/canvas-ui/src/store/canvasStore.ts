@@ -1,8 +1,10 @@
 import { create } from "zustand";
 import { temporal } from "zundo";
 import type {
+  AgentCursorState,
   CanvasComment,
   CanvasMode,
+  ClarificationSession,
   CommentAnchorType,
   DesignSkillDescriptor,
   DesignSystemDescriptor,
@@ -129,6 +131,8 @@ function readInitialIntensity(): number {
 export interface CanvasState {
   prototypes: PrototypeMeta[];
   comments: CanvasComment[];
+  clarifications: ClarificationSession[];
+  agents: AgentCursorState[];
   mode: CanvasMode;
   autoRun: boolean;
   activeConversationId: string | null;
@@ -176,10 +180,16 @@ export interface CanvasState {
   setFullState: (payload: {
     prototypes: PrototypeMeta[];
     comments: CanvasComment[];
+    clarifications?: ClarificationSession[];
+    agents?: AgentCursorState[];
     serverConversationId: string | null;
     agentapiAvailable: boolean;
     workspaceDir: string;
   }) => void;
+  upsertClarification: (session: ClarificationSession) => void;
+  removeClarification: (id: string) => void;
+  upsertAgent: (agent: AgentCursorState) => void;
+  removeAgent: (agentId: string) => void;
   setConnected: (connected: boolean) => void;
   setMode: (mode: CanvasMode) => void;
   setAutoRun: (autoRun: boolean) => void;
@@ -228,6 +238,8 @@ export const useCanvasStore = create<CanvasState>()(
     (set) => ({
       prototypes: [],
       comments: [],
+      clarifications: [],
+      agents: [],
       mode: "move",
       autoRun: true,
       activeConversationId: readInitialConversationId(),
@@ -278,6 +290,8 @@ export const useCanvasStore = create<CanvasState>()(
       setFullState: ({
         prototypes,
         comments,
+        clarifications,
+        agents,
         serverConversationId,
         agentapiAvailable,
         workspaceDir
@@ -285,9 +299,41 @@ export const useCanvasStore = create<CanvasState>()(
         set((state) => ({
           prototypes,
           comments,
+          clarifications: clarifications ?? state.clarifications,
+          agents: agents ?? state.agents,
           agentapiAvailable,
           workspaceDir,
           activeConversationId: state.activeConversationId ?? serverConversationId
+        })),
+
+      upsertClarification: (session) =>
+        set((state) => {
+          const exists = state.clarifications.some((c) => c.id === session.id);
+          return {
+            clarifications: exists
+              ? state.clarifications.map((c) => (c.id === session.id ? session : c))
+              : [session, ...state.clarifications]
+          };
+        }),
+
+      removeClarification: (id) =>
+        set((state) => ({
+          clarifications: state.clarifications.filter((c) => c.id !== id)
+        })),
+
+      upsertAgent: (agent) =>
+        set((state) => {
+          const exists = state.agents.some((a) => a.agentId === agent.agentId);
+          return {
+            agents: exists
+              ? state.agents.map((a) => (a.agentId === agent.agentId ? agent : a))
+              : [...state.agents, agent]
+          };
+        }),
+
+      removeAgent: (agentId) =>
+        set((state) => ({
+          agents: state.agents.filter((a) => a.agentId !== agentId)
         })),
 
       setConnected: (connected) => set({ connected }),

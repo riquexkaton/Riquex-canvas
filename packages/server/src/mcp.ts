@@ -3,16 +3,40 @@ import path from "node:path";
 import * as z from "zod";
 import { McpServer, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import { createMcpHonoApp } from "@modelcontextprotocol/hono";
-import { CommentStatusSchema, ConcreteWorkflowIdSchema, ViewportPresetSchema, WsEvent } from "@riquex/shared";
+import {
+  AgentCursorStatusSchema,
+  ClarificationQuestionSchema,
+  ClarificationTargetKindSchema,
+  CommentStatusSchema,
+  ConcreteWorkflowIdSchema,
+  ViewportPresetSchema,
+  WsEvent
+} from "@riquex/shared";
 import { CanvasStore } from "./store.js";
 import { DesignSkillRegistry } from "./skills.js";
 import { DesignSystemRegistry } from "./designSystems.js";
 import type { SnapshotBroker } from "./snapshots.js";
+import type { AgentPresenceManager } from "./agents.js";
+
+async function resolveSidecarPort(store: CanvasStore): Promise<number> {
+  let port = Number(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || process.env.PORT || 0);
+  if (!port) {
+    try {
+      const raw = await fs.readFile(path.join(store.canvasDir, "runtime.json"), "utf-8");
+      const parsed = JSON.parse(raw);
+      if (typeof parsed?.port === "number") port = parsed.port;
+    } catch {
+      // ignore missing runtime.json
+    }
+  }
+  return port || 4173;
+}
 
 export function createCanvasMcpServer(
   store: CanvasStore,
   broadcast: (event: WsEvent) => void,
-  snapshots?: SnapshotBroker
+  snapshots?: SnapshotBroker,
+  agents?: AgentPresenceManager
 ): McpServer {
   const skills = new DesignSkillRegistry(store);
   const designSystems = new DesignSystemRegistry(store);
@@ -117,6 +141,13 @@ export function createCanvasMcpServer(
       });
       broadcast({ type: "prototype:updated", prototype: proto });
       broadcast({ type: "canvas:focus", prototypeId: proto.id });
+      void agents?.anchorAgentToPrototype("agent-main", proto, {
+        name: "Antigravity",
+        status: args.html?.trim() ? "editing" : "designing",
+        activity: args.html?.trim() ? "Renderizando frame…" : "Creando frame…",
+        relX: 0.42,
+        relY: 0.28
+      });
       if (!args.html?.trim()) {
         if (snapshots) {
           snapshots.setReviewing(proto.id, true, "Elaborando…", 90000);
@@ -136,7 +167,10 @@ export function createCanvasMcpServer(
             text: JSON.stringify(
               {
                 prototype: proto,
-                htmlFile: store.prototypeHtmlPath(proto.id)
+                htmlFile: store.prototypeHtmlPath(proto.id),
+                nextRequiredStep: !args.html?.trim()
+                  ? `1. Escribe el HTML completo en htmlFile aplicando la skill/DS y reglas Humanizer. 2. Llama a canvas_snapshot_prototype("${proto.id}") y abre capturePaths con read_file. 3. Si mustFixBeforeFinish es true, corrige y re-verifica.`
+                  : `Llama a canvas_snapshot_prototype("${proto.id}") y abre capturePaths con read_file para pasar el Gate visual y Anti-Slop.`
               },
               null,
               2
@@ -278,6 +312,24 @@ export function createCanvasMcpServer(
         };
       }
       broadcast({ type: "comment:updated", comment: updated });
+      if (agents && updated.prototypeId) {
+        const proto = await store.getPrototype(updated.prototypeId);
+        if (proto) {
+          if (status === "in_progress") {
+            void agents.upsertPresence({
+              agentId: "agent-main",
+              name: "Antigravity",
+              status: "editing",
+              activity: "Atendiendo comentario…",
+              prototypeId: proto.id,
+              x: Math.round(proto.x + 8 + updated.x),
+              y: Math.round(proto.y + 38 + updated.y)
+            });
+          } else if (status === "resolved") {
+            void agents.markPrototypeDone(proto.id, "Comentario resuelto ✓");
+          }
+        }
+      }
       return {
         content: [{ type: "text", text: JSON.stringify(updated, null, 2) }]
       };
@@ -288,7 +340,7 @@ export function createCanvasMcpServer(
     "canvas_snapshot_prototype",
     {
       description:
-        "Captura bandas JPEG de página completa del prototipo renderizado en vivo + auditoría DOM de 7 dimensiones (overflow/recortes incluso con overflow-x:hidden, solapamientos/botones tapados, contraste WCAG real, fuentes, imágenes deformadas, secciones en opacity:0, targets táctiles) + escáner Anti-Slop y Impeccable detect.mjs + candado mustFixBeforeFinish. Abre capturePaths con read_file; si mustFixBeforeFinish es true, corrige cada selector reportado y confirma con un re-snapshot.",
+        "Captura bandas JPEG de página completa del prototipo renderizado en vivo + auditoría DOM Multi-Resolución automática (Desktop artboard + Mobile 390×844 con captura visual + Laptop 720p 1280×720 + Wide 2K/4K 2560×1440 con captura on-issue) + escáner Anti-Slop y Impeccable detect.mjs + candado mustFixBeforeFinish. Abre capturePaths, mobileCapturePaths (y compactCapturePaths/wideCapturePaths si existen) con read_file en paralelo; si mustFixBeforeFinish es true, corrige TODOS los selectores reportados en todos los viewports y confirma con un re-snapshot.",
       inputSchema: z.object({
         prototypeId: z.string().min(1).describe("ID del prototipo a inspeccionar visualmente."),
         maxWidth: z
@@ -302,13 +354,35 @@ export function createCanvasMcpServer(
           .min(0.4)
           .max(0.95)
           .optional()
-          .describe("Calidad JPEG entre 0.4 y 0.95 (por defecto 0.78).")
+          .describe("Calidad JPEG entre 0.4 y 0.95 (por defecto 0.78)."),
+        checkResponsive: z
+          .boolean()
+          .optional()
+          .describe("Auditar automáticamente Mobile 390×844 + 720p 1280×720 + Wide 2K/4K 2560×1440 en paralelo (por defecto true en frames desktop/tablet).")
       })
     },
-    async ({ prototypeId, maxWidth, quality }) => {
+    async ({ prototypeId, maxWidth, quality, checkResponsive }) => {
       if (snapshots) {
         try {
-          const result = await snapshots.requestSnapshot(prototypeId, { maxWidth, quality });
+          void agents?.touchPrototypeActivity(
+            prototypeId,
+            "verifying",
+            "Auditando Multi-Resolución…"
+          );
+          const result = await snapshots.requestSnapshot(prototypeId, {
+            maxWidth,
+            quality,
+            checkResponsive
+          });
+          if (!result.mustFixBeforeFinish) {
+            void agents?.markPrototypeDone(prototypeId, `Verificado ${result.antiSlopReport?.score ?? 100}/100 ✓`);
+          } else {
+            void agents?.touchPrototypeActivity(
+              prototypeId,
+              "editing",
+              `Corrigiendo ${result.blockingReasons.length} detalle(s)…`
+            );
+          }
           return {
             content: [{ type: "text", text: JSON.stringify(result, null, 2) }]
           };
@@ -339,7 +413,7 @@ export function createCanvasMcpServer(
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ maxWidth, quality })
+            body: JSON.stringify({ maxWidth, quality, checkResponsive })
           }
         );
         const data = await res.json();
@@ -366,13 +440,218 @@ export function createCanvasMcpServer(
     }
   );
 
+  server.registerTool(
+    "canvas_ask_clarification",
+    {
+      description:
+        "Muestra un cuestionario interactivo limpio directamente dentro del panel de Riquex Canvas cuando el brief del usuario es demasiado vago o faltan 2+ decisiones estructurales de diseño (para un frame, Design System o skill). No bloquea: al enviarlo, detén tu turno y espera a que el usuario responda en la extensión (recibirás automáticamente [Riquex Canvas Design — Respuestas de Clarificación]).",
+      inputSchema: z.object({
+        title: z.string().min(1).describe("Título corto del cuestionario (ej. 'Afinemos el brief antes de diseñar')."),
+        context: z
+          .string()
+          .optional()
+          .describe("Explicación breve de 1 frase sobre por qué estas preguntas ayudan."),
+        targetKind: ClarificationTargetKindSchema.default("frame"),
+        targetId: z.string().nullable().optional(),
+        conversationId: z.string().nullable().optional(),
+        originalPrompt: z
+          .string()
+          .optional()
+          .describe("Resumen del brief original del usuario para reanudar con contexto completo."),
+        workflowId: ConcreteWorkflowIdSchema.nullable().optional(),
+        designSkillId: z.string().nullable().optional(),
+        designSystemId: z.string().nullable().optional(),
+        questions: z
+          .array(ClarificationQuestionSchema)
+          .min(1)
+          .max(5)
+          .describe("Entre 1 y 5 preguntas concretas (preferiblemente 2-4 de opción múltiple rápida).")
+      })
+    },
+    async (args) => {
+      const conversationId =
+        args.conversationId !== undefined
+          ? args.conversationId
+          : process.env.ANTIGRAVITY_CONVERSATION_ID ?? null;
+      const session = await store.createClarification({
+        ...args,
+        conversationId
+      });
+      broadcast({ type: "clarification:created", clarification: session });
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              {
+                ok: true,
+                clarificationId: session.id,
+                status: "waiting_for_user",
+                instruction:
+                  "Las preguntas ya están visibles en el panel de Riquex Canvas. Responde brevemente al usuario que puede contestar en el canvas y detén tu turno ahora; cuando envíe sus respuestas recibirás automáticamente [Riquex Canvas Design — Respuestas de Clarificación]."
+              },
+              null,
+              2
+            )
+          }
+        ]
+      };
+    }
+  );
+
+  server.registerTool(
+    "canvas_validate_design_system",
+    {
+      description:
+        "Ejecuta el Gate determinista de calidad sobre un Design System (tokens obligatorios, contraste WCAG AA >= 4.5:1 en Hex/RGB/OKLCH, fuentes @import, completitud de DESIGN.md, metadatos system.json y Style Guide vivo). Si mustFixBeforeFinish es true, corrige todos los bloqueantes y vuelve a validar.",
+      inputSchema: z.object({
+        designSystemId: z.string().min(1).describe("ID del Design System a validar.")
+      })
+    },
+    async ({ designSystemId }) => {
+      const report = await designSystems.validateSystem(designSystemId);
+      if (!report) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: `Design System no encontrado: ${designSystemId}` }]
+        };
+      }
+      broadcast({ type: "design-systems:updated", timestamp: Date.now() });
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({ designSystemId, ...report }, null, 2)
+          }
+        ]
+      };
+    }
+  );
+
+  server.registerTool(
+    "canvas_validate_skill",
+    {
+      description:
+        "Ejecuta el Gate determinista de calidad sobre una Skill propia (.canvas/skills/<id>/SKILL.md): frontmatter YAML válido, status: ready, profundidad y secciones, reglas medibles concretas, cobertura de 5 dimensiones incluyendo prohibiciones/anti-patrones y cero placeholders. Si mustFixBeforeFinish es true, corrige todos los bloqueantes y vuelve a validar.",
+      inputSchema: z.object({
+        skillId: z.string().min(1).describe("ID de la skill propia a validar.")
+      })
+    },
+    async ({ skillId }) => {
+      const report = await skills.validateCustomSkill(skillId);
+      if (!report) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: `Skill no encontrada: ${skillId}` }]
+        };
+      }
+      broadcast({ type: "skills:updated", timestamp: Date.now() });
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({ skillId, ...report }, null, 2)
+          }
+        ]
+      };
+    }
+  );
+
+  server.registerTool(
+    "canvas_agent_presence",
+    {
+      description:
+        "Reporta o actualiza la posición y actividad en vivo del cursor de un agente (o subagente paralelo) sobre el canvas de Riquex Canvas. Usa status='done' al terminar tu frame para despedir suavemente el cursor.",
+      inputSchema: z.object({
+        agentId: z
+          .string()
+          .min(1)
+          .describe("Identificador único del agente (ej. 'agent-main', 'agent-1-landing', 'agent-2-dashboard')."),
+        name: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Nombre corto visible en el cursor (ej. 'Antigravity', 'Agente 1', 'Agente Editorial')."),
+        role: z
+          .string()
+          .optional()
+          .describe("Rol breve del agente (ej. 'Landing Hero', 'Dashboard SaaS')."),
+        status: AgentCursorStatusSchema.default("designing").describe(
+          "Estado actual: thinking | designing | editing | verifying | done | idle."
+        ),
+        activity: z
+          .string()
+          .optional()
+          .describe("Micro-estado visible junto al cursor (ej. 'Diseñando hero…', 'Auditando Mobile…')."),
+        prototypeId: z
+          .string()
+          .nullable()
+          .optional()
+          .describe("ID del frame sobre el que trabaja el agente (calcula x/y automáticamente)."),
+        relX: z
+          .number()
+          .min(0)
+          .max(1)
+          .optional()
+          .describe("Posición horizontal normalizada dentro del frame (0.0 a 1.0)."),
+        relY: z
+          .number()
+          .min(0)
+          .max(1)
+          .optional()
+          .describe("Posición vertical normalizada dentro del frame (0.0 a 1.0)."),
+        colorHue: z
+          .number()
+          .min(0)
+          .max(360)
+          .optional()
+          .describe("Tono OKLCH opcional (0–360) para distinguir visualmente a este agente.")
+      })
+    },
+    async (args) => {
+      if (agents) {
+        const state = await agents.upsertPresence(args);
+        return {
+          content: [{ type: "text", text: JSON.stringify({ ok: true, agent: state }) }]
+        };
+      }
+
+      // Stdio MCP fallback: proxy presence update to the live sidecar HTTP server
+      try {
+        const port = await resolveSidecarPort(store);
+        const res = await fetch(`http://127.0.0.1:${port}/api/agents/presence`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(args)
+        });
+        const data = await res.json().catch(() => ({ ok: res.ok }));
+        return {
+          content: [{ type: "text", text: JSON.stringify(data) }]
+        };
+      } catch (err) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                ok: false,
+                note: err instanceof Error ? err.message : String(err)
+              })
+            }
+          ]
+        };
+      }
+    }
+  );
+
   return server;
 }
 
 export function createMcpSubApp(
   store: CanvasStore,
   broadcast: (event: WsEvent) => void,
-  snapshots?: SnapshotBroker
+  snapshots?: SnapshotBroker,
+  agents?: AgentPresenceManager
 ) {
   const mcpApp = createMcpHonoApp({
     host: "127.0.0.1",
@@ -380,7 +659,7 @@ export function createMcpSubApp(
   });
 
   mcpApp.all("/", async (c) => {
-    const server = createCanvasMcpServer(store, broadcast, snapshots);
+    const server = createCanvasMcpServer(store, broadcast, snapshots, agents);
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined
     });

@@ -115,6 +115,7 @@ export function TopShellDrawer({ onNewPrototype }: TopShellDrawerProps) {
     showPins,
     prototypes,
     comments,
+    agents,
     selectedCommentId,
     activeConversationId,
     impeccableScans,
@@ -162,6 +163,7 @@ export function TopShellDrawer({ onNewPrototype }: TopShellDrawerProps) {
       showPins: s.showPins,
       prototypes: s.prototypes,
       comments: s.comments,
+      agents: s.agents,
       selectedCommentId: s.selectedCommentId,
       activeConversationId: s.activeConversationId,
       impeccableScans: s.impeccableScans,
@@ -212,19 +214,25 @@ export function TopShellDrawer({ onNewPrototype }: TopShellDrawerProps) {
   );
   const scanList = Object.values(impeccableScans);
 
+  const activeAgents = agents.filter((a) => a.status !== "done" && a.status !== "idle");
+
   const collapsedLabel = toast
     ? toast.message
-    : workingCount > 0 || scanningPrototypeId
-      ? "Analizando con Impeccable…"
-      : mode === "pick"
-        ? "Señala un elemento"
-        : mode === "free-pin"
-          ? "Haz clic para dejar pin"
-          : mode === "interact"
-            ? "Interactuando"
-            : openCommentsCount > 0
-              ? "Comentarios"
-              : "Riquex Canvas";
+    : activeAgents.length > 1
+      ? `${activeAgents.length} agentes activos`
+      : activeAgents.length === 1
+        ? activeAgents[0].activity || `${activeAgents[0].name} activo`
+        : workingCount > 0 || scanningPrototypeId
+          ? "Analizando con Impeccable…"
+          : mode === "pick"
+            ? "Señala un elemento"
+            : mode === "free-pin"
+              ? "Haz clic para dejar pin"
+              : mode === "interact"
+                ? "Interactuando"
+                : openCommentsCount > 0
+                  ? "Comentarios"
+                  : "Riquex Canvas";
 
   useLayoutEffect(() => {
     const el = collapsedMeasureRef.current;
@@ -237,7 +245,15 @@ export function TopShellDrawer({ onNewPrototype }: TopShellDrawerProps) {
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [collapsedLabel, mode, openCommentsCount, workingCount, toast, scanningPrototypeId]);
+  }, [
+    collapsedLabel,
+    mode,
+    openCommentsCount,
+    workingCount,
+    toast,
+    scanningPrototypeId,
+    activeAgents.length
+  ]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -448,7 +464,7 @@ export function TopShellDrawer({ onNewPrototype }: TopShellDrawerProps) {
   const currentHex = accentToPreviewHex(accentHue, accentIntensity);
 
   const renderNotchIcon = () => {
-    if (workingCount > 0 || scanningPrototypeId) {
+    if (activeAgents.length > 0 || workingCount > 0 || scanningPrototypeId) {
       return <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--cs-primary)]" />;
     }
     if (mode === "pick") {
@@ -467,7 +483,33 @@ export function TopShellDrawer({ onNewPrototype }: TopShellDrawerProps) {
     <>
       {renderNotchIcon()}
       <span className="max-w-[240px] truncate">{collapsedLabel}</span>
-      {!toast && mode === "move" && workingCount === 0 && openCommentsCount > 0 && (
+      {!toast && activeAgents.length > 0 && (
+        <span className="flex items-center -space-x-1">
+          {activeAgents.slice(0, 4).map((ag) => (
+            <span
+              key={ag.agentId}
+              role="button"
+              tabIndex={0}
+              title={`${ag.name}${ag.role ? ` · ${ag.role}` : ""}${ag.activity ? ` — ${ag.activity}` : ""}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (ag.prototypeId) requestFocusPrototype(ag.prototypeId);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.stopPropagation();
+                  if (ag.prototypeId) requestFocusPrototype(ag.prototypeId);
+                }
+              }}
+              style={{
+                backgroundColor: `oklch(0.84 0.135 ${((Math.round(ag.colorHue) % 360) + 360) % 360})`
+              }}
+              className="inline-block h-2.5 w-2.5 cursor-pointer rounded-full ring-2 ring-[var(--cs-shell)] transition-transform hover:scale-125"
+            />
+          ))}
+        </span>
+      )}
+      {!toast && mode === "move" && activeAgents.length === 0 && workingCount === 0 && openCommentsCount > 0 && (
         <span className="rounded-full bg-[var(--cs-secondary-container)] px-1.5 py-0.5 font-mono text-[9.5px] font-semibold leading-none text-[var(--cs-on-secondary)]">
           {openCommentsCount}
         </span>
@@ -1213,9 +1255,26 @@ export function TopShellDrawer({ onNewPrototype }: TopShellDrawerProps) {
                                               Propia
                                             </span>
                                           )}
-                                          {skill.status === "generating" && (
+                                          {skill.status === "generating" ? (
                                             <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[var(--cs-primary)]" />
-                                          )}
+                                          ) : skill.isCustom && skill.validation ? (
+                                            <span
+                                              title={
+                                                skill.validation.ok
+                                                  ? `Skill validada (${skill.validation.score}/100)`
+                                                  : skill.validation.blockingReasons.join(" · ")
+                                              }
+                                              className={`rounded-full px-1.5 py-0.5 text-[9px] font-semibold ${
+                                                skill.validation.ok
+                                                  ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
+                                                  : "bg-[var(--cs-coral)]/20 text-[var(--cs-coral)]"
+                                              }`}
+                                            >
+                                              {skill.validation.ok
+                                                ? `${skill.validation.score}`
+                                                : `${skill.validation.blockingReasons.length} fix`}
+                                            </span>
+                                          ) : null}
                                         </div>
                                         {skill.description && (
                                           <p className="mt-0.5 line-clamp-1 text-[10px] text-[var(--cs-ink-2)]">
@@ -1416,9 +1475,26 @@ export function TopShellDrawer({ onNewPrototype }: TopShellDrawerProps) {
                                             <span className="truncate text-[11.5px] font-medium text-[var(--cs-ink)]">
                                               {ds.name}
                                             </span>
-                                            {ds.status === "generating" && (
+                                            {ds.status === "generating" ? (
                                               <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[var(--cs-primary)]" />
-                                            )}
+                                            ) : ds.validation ? (
+                                              <span
+                                                title={
+                                                  ds.validation.ok
+                                                    ? `Design System validado (${ds.validation.score}/100)`
+                                                    : ds.validation.blockingReasons.join(" · ")
+                                                }
+                                                className={`rounded-full px-1.5 py-0.5 text-[9px] font-semibold ${
+                                                  ds.validation.ok
+                                                    ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
+                                                    : "bg-[var(--cs-coral)]/20 text-[var(--cs-coral)]"
+                                                }`}
+                                              >
+                                                {ds.validation.ok
+                                                  ? `${ds.validation.score}`
+                                                  : `${ds.validation.blockingReasons.length} fix`}
+                                              </span>
+                                            ) : null}
                                           </div>
                                           <p className="mt-0.5 line-clamp-1 text-[10px] text-[var(--cs-ink-2)]">
                                             {ds.preview.fontDisplay} · {ds.preview.fontSans}

@@ -78,14 +78,14 @@ export function Tooltip({
         {children}
       </span>
 
-      <FloatingPortal>
+      <FloatingPortal id="cs-portal-root">
         <AnimatePresence>
           {open && (
             <div
               ref={refs.setFloating}
               style={floatingStyles}
               {...getFloatingProps()}
-              className="pointer-events-none z-[80]"
+              className="pointer-events-none z-[130]"
             >
               <motion.div
                 initial={{ opacity: 0, scale: 0.92, ...slideOffset }}
@@ -104,12 +104,12 @@ export function Tooltip({
                 />
 
                 <div
-                  className={`os-squircle max-w-[236px] bg-[var(--cs-surface-high)] text-[var(--cs-ink)] ${
-                    description ? "rounded-[24px] px-4 py-3" : "rounded-[18px] px-3.5 py-2"
+                  className={`os-squircle w-max max-w-[244px] bg-[var(--cs-surface-high)] text-[var(--cs-ink)] shadow-[0_10px_28px_rgba(0,0,0,0.4)] ${
+                    description ? "rounded-[22px] px-4 py-3" : "rounded-[16px] px-3.5 py-2"
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2.5">
-                    <span className="text-[12.5px] font-semibold leading-tight tracking-[-0.01em] text-[var(--cs-ink)]">
+                    <span className="text-[12px] font-medium leading-tight tracking-[-0.01em] text-[var(--cs-ink)]">
                       {label}
                     </span>
                     {shortcut && (
@@ -119,7 +119,7 @@ export function Tooltip({
                     )}
                   </div>
                   {description && (
-                    <p className="mt-1 text-[11px] leading-[1.45] text-[var(--cs-ink-2)]">
+                    <p className="mt-1 text-[10.5px] leading-[1.45] text-[var(--cs-ink-2)]">
                       {description}
                     </p>
                   )}

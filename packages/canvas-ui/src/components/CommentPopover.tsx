@@ -339,7 +339,7 @@ export function CommentPopover() {
                   )}
                 </div>
 
-                <FloatingPortal>
+                <FloatingPortal id="cs-portal-root">
                   <AnimatePresence>
                     {selectOpen && (
                       <div
@@ -363,7 +363,7 @@ export function CommentPopover() {
                             y: selectPlacement.startsWith("top") ? 4 : -4
                           }}
                           transition={M3_SPRING_FAST}
-                          className="os-squircle rounded-[22px] border border-[var(--cs-outline)] bg-[var(--cs-shell)] p-1.5"
+                          className="os-squircle rounded-[22px] bg-[var(--cs-shell)] p-1.5 shadow-[0_14px_36px_rgba(0,0,0,0.45)]"
                         >
                           <div
                             data-impeccable-list="true"

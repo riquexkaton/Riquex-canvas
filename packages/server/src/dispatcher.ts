@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   CanvasComment,
+  ClarificationSession,
+  ComplexityClassification,
   DesignSkillDescriptor,
   DesignSkillRef,
   DesignSystemDescriptor,
@@ -17,8 +19,49 @@ import {
   formatImpeccableDispatchPrompt,
   scanPrototypeWithImpeccable
 } from "./impeccable.js";
+import { classifyTaskComplexity } from "./complexity.js";
+import { DesignSystemRegistry } from "./designSystems.js";
+import { DesignSkillRegistry, extractSkillContractDigest } from "./skills.js";
 import { CanvasStore } from "./store.js";
 import type { ResolvedWorkflowPlan } from "./workflows.js";
+import type { AgentPresenceManager, AssignedAgentSlot } from "./agents.js";
+
+function formatMultiAgentRosterBlock(roster: AssignedAgentSlot[]): string[] {
+  if (roster.length <= 1) return [];
+  return [
+    ``,
+    `## Modo Multi-Agente Paralelo (${roster.length} frames independientes)`,
+    `Para maximizar velocidad y calidad en múltiples frames, actúa como **Coordinador** y lanza en paralelo ${roster.length} subagentes con \`invoke_subagent(TypeName: "self", Role: ..., Prompt: ...)\` — **1 subagente exclusivo por cada \`prototypeFile\`** (cero colisiones de escritura).`,
+    `Asigna a cada subagente su identidad exacta para que su cursor en vivo sea visible en el canvas:`,
+    ...roster.map(
+      (slot, idx) =>
+        `${idx + 1}. **${slot.name}** (\`agentId: "${slot.agentId}"\`, \`role: "${slot.role}"\`, \`colorHue: ${slot.colorHue}\`) → dueño exclusivo de \`${slot.prototypeId}\` ("${slot.prototypeTitle}").`
+    ),
+    `- Cada subagente debe llamar a \`canvas_agent_presence\` al iniciar (\`status: "designing"\`, \`relX/relY\`), al auditar (\`status: "verifying"\`) y al cerrar (\`status: "done"\`), y pasar su propio Gate \`canvas_snapshot_prototype\` antes de reportarte.`
+  ];
+}
+
+const HUMANIZER_COMPACT_RULES = [
+  "Copy natural y directo (Humanizer): cero buzzwords de IA ('revoluciona', 'impulsado por IA', 'lleva tu X al siguiente nivel', 'solución integral', 'todo en uno', 'delve', 'tapestry', 'seamless', 'game-changer', 'elevate', 'unleash').",
+  "Prohibidos paralelismos negativos mecánicos ('No es solo X, es Y' / 'It's not just X, it's Y'), regla de tres forzada, frases de relleno introductorio y abuso de rayas largas '—' o emojis en titulares.",
+  "Usa datos, etiquetas y microcopy específicos del dominio real del usuario."
+];
+
+const RESPONSIVE_FLUID_RULES = [
+  "Multi-resolución real (Mobile 390px → Laptop 720p → 1080p → 2K QHD → 4K UHD): prohibido diseñar para un solo tamaño fijo en px.",
+  "En Mobile (<= 768px): reflow estructural en Flex/Grid (nunca dejes bloques `position: absolute` ni `min-width > 340px` solapando texto o botones); titulares con `clamp()` seguro para 390px y targets táctiles >= 44×44px.",
+  "En pantallas grandes (1080p / 2K / 4K) y compactas (720p): para heroes full-bleed usa escala fluida acoplada al viewport (`rem` escalado con `min(vw, vh)` y `min-height: 100svh`, sin techos bajos rígidos que dejen vacíos muertos en 2K/4K ni `min-height: 760px` que recorte en 720p); para web apps/landings multi-sección usa contenedores fluidos (`max-width: clamp(1140px, 84vw, 1840px)`) y prosa <= 65ch."
+];
+
+function formatComplexityHeader(c: ComplexityClassification): string[] {
+  return [
+    `executionTier: ${c.tier}`,
+    `recommendedModel: ${c.recommendedModel} (${c.modelLabel})`,
+    `skipSnapshot: ${c.skipSnapshot ? "true" : "false"}`,
+    `useMultiAgent: ${c.useMultiAgent ? "true" : "false"}`,
+    `complexityReason: ${c.reason}`
+  ];
+}
 
 export interface DispatchResult {
   dispatched: boolean;
@@ -30,10 +73,16 @@ export class AntigravityDispatcher {
   private queues = new Map<string, Promise<void>>();
   private store: CanvasStore;
   private onCommentChanged: (comment: CanvasComment) => void;
+  private agents?: AgentPresenceManager;
 
-  constructor(store: CanvasStore, onCommentChanged: (comment: CanvasComment) => void) {
+  constructor(
+    store: CanvasStore,
+    onCommentChanged: (comment: CanvasComment) => void,
+    agents?: AgentPresenceManager
+  ) {
     this.store = store;
     this.onCommentChanged = onCommentChanged;
+    this.agents = agents;
   }
 
   isAgentApiAvailable(): boolean {
@@ -90,16 +139,22 @@ export class AntigravityDispatcher {
   }
 
   private buildCommentPrompt(comment: CanvasComment, prototype: PrototypeMeta | null): string {
+    const complexity = classifyTaskComplexity({
+      kind: "comment",
+      prompt: comment.body,
+      hasDomAnchor: Boolean(comment.dom)
+    });
     const lines: string[] = [
       `[Riquex Canvas Design — Comentario de Diseño]`,
       `commentId: ${comment.id}`,
       `anchorType: ${comment.anchorType}`,
+      ...formatComplexityHeader(complexity),
       prototype ? `prototypeId: ${prototype.id} ("${prototype.title}")` : `prototypeId: (canvas general)`,
       prototype
         ? `prototypeFile: ${this.store.prototypeHtmlPath(prototype.id)}`
         : `workspacePrototypesDir: ${this.store.prototypesDir}`,
       `designTokensFile: ${path.join(this.store.designSystemDir, "tokens.css")}`,
-      ...(prototype?.designSkill
+      ...(complexity.includeSkillDigest && prototype?.designSkill
         ? [
             `designSkillId: ${prototype.designSkill.id}`,
             `designSkillName: ${prototype.designSkill.name}`,
@@ -217,6 +272,19 @@ export class AntigravityDispatcher {
         });
         if (inProgress) this.onCommentChanged(inProgress);
 
+        if (this.agents && prototype) {
+          void this.agents.upsertPresence({
+            agentId: `agent-comment-${prototype.id.slice(0, 12)}`,
+            name: "Antigravity",
+            role: prototype.title,
+            status: "editing",
+            activity: "Atendiendo comentario…",
+            prototypeId: prototype.id,
+            x: Math.round(prototype.x + 8 + latest.x),
+            y: Math.round(prototype.y + 38 + latest.y)
+          });
+        }
+
         const prompt = this.buildCommentPrompt(latest, prototype);
         const title = prototype
           ? `Canvas: ${prototype.title}`
@@ -275,12 +343,33 @@ export class AntigravityDispatcher {
     const wf = options?.workflowPlan ?? null;
     const designSystem = options?.designSystem ?? null;
     const attachments = options?.attachments ?? [];
+    const complexity = classifyTaskComplexity({
+      kind: wf ? "workflow" : "canvas-prompt",
+      prompt: promptText,
+      workflowId: wf?.workflowId ?? null,
+      frameCount: wf?.frameCount ?? 1,
+      hasSelectedPrototype: Boolean(options?.selectedPrototypeId),
+      attachmentCount: attachments.length
+    });
+    const skillDigest =
+      complexity.includeSkillDigest
+        ? extractSkillContractDigest(
+            wf?.primaryReferenceFile || wf?.primarySkill?.skillFile || skill?.skillFile || "",
+            1000
+          )
+        : null;
+    const dsRegistry = new DesignSystemRegistry(this.store);
+    const dsTokensSummary =
+      complexity.includeSkillDigest && designSystem
+        ? await dsRegistry.extractTokensSummary(designSystem.id, 800)
+        : null;
 
     const lines = [
       wf
         ? `[Riquex Canvas Design — Flujo de Diseño]`
         : `[Riquex Canvas Design — Prompt desde el Canvas]`,
       `conversationId: ${conversationId}`,
+      ...formatComplexityHeader(complexity),
       `linkedPrototypes: ${
         linkedPrototypes.length > 0
           ? linkedPrototypes.map((p) => `${p.id} ("${p.title}")`).join(", ")
@@ -357,13 +446,50 @@ export class AntigravityDispatcher {
             ``,
             `## Clichés IA estrictamente prohibidos`,
             ...wf.forbiddenCliches.map((c) => `- NO: ${c}`),
-            ...(wf.useMobbinPatterns
+            ...(complexity.includeSkillDigest
+              ? [
+                  ``,
+                  `## Reglas de Copy Humano (Humanizer${wf.copySkill ? ` · ${wf.copySkill.skillFile}` : ""})`,
+                  ...HUMANIZER_COMPACT_RULES.map((r) => `- ${r}`),
+                  ...(wf.recommendedViewport !== "mobile"
+                    ? [
+                        ``,
+                        `## Contrato Multi-Resolución (Mobile + 720p + 1080p + 2K/4K)`,
+                        ...RESPONSIVE_FLUID_RULES.map((r) => `- ${r}`)
+                      ]
+                    : [])
+                ]
+              : []),
+            ...(wf.useMobbinPatterns && complexity.includeSkillDigest
               ? [
                   ``,
                   `## Referencias de apps reales (Mobbin)`,
                   `- Consulta brevemente patrones de UX/layout en producción con Mobbin (\`search_screens\` / \`search_flows\`) para la ergonomía y jerarquía de la pantalla, manteniendo tu propia identidad visual.`
                 ]
               : [])
+          ]
+        : []),
+      ...(skillDigest
+        ? [
+            ``,
+            `## Contrato Activo de la Skill (${wf?.primarySkill?.name || skill?.name || "Diseño"})`,
+            skillDigest
+          ]
+        : []),
+      ...(dsTokensSummary && designSystem
+        ? [
+            ``,
+            `## Tokens Activos del Design System (${designSystem.name})`,
+            "```css",
+            dsTokensSummary,
+            "```"
+          ]
+        : []),
+      ...(complexity.useMultiAgent
+        ? [
+            ``,
+            `## Modo Multi-Agente Paralelo (recomendado para múltiples pantallas)`,
+            `- Esta solicitud abarca múltiples frames/pantallas. Crea primero los frames necesarios con \`canvas_create_prototype\` y luego lanza subagentes en paralelo con \`invoke_subagent(TypeName: "self", Role: ..., Prompt: ...)\` (1 subagente por frame) asignando a cada uno su \`agentId\`, \`name\`, \`colorHue\` y llamando a \`canvas_agent_presence\` para mostrar sus cursores en vivo en el canvas.`
           ]
         : []),
       ``,
@@ -419,9 +545,25 @@ export class AntigravityDispatcher {
     }
 
     const isExplore = targets.length > 1;
+    const complexity = classifyTaskComplexity({
+      kind: "workflow",
+      prompt,
+      workflowId: plan.workflowId,
+      frameCount: targets.length
+    });
+    const skillDigest = extractSkillContractDigest(
+      plan.primaryReferenceFile || plan.primarySkill?.skillFile || "",
+      1000
+    );
+    const dsRegistry = new DesignSystemRegistry(this.store);
+    const dsTokensSummary = designSystem
+      ? await dsRegistry.extractTokensSummary(designSystem.id, 800)
+      : null;
+
     const lines: string[] = [
       `[Riquex Canvas Design — Flujo de Diseño]`,
       `conversationId: ${conversationId}`,
+      ...formatComplexityHeader(complexity),
       `workflowId: ${plan.workflowId} ("${plan.workflowName}")`,
       `register: ${plan.register}`,
       ...(plan.classification
@@ -462,6 +604,15 @@ export class AntigravityDispatcher {
       ``
     ];
 
+    const roster = this.agents
+      ? this.agents.buildRosterForTargets(
+          targets.map((p) => ({ id: p.id, title: p.title, roleHint: plan.shortLabel }))
+        )
+      : [];
+    if (roster.length > 0 && this.agents) {
+      void this.agents.seedRosterPresence(roster, `Planificando ${plan.shortLabel}…`);
+    }
+
     if (isExplore) {
       lines.push(`## Frames de Exploración (${targets.length} direcciones ortogonales)`);
       targets.forEach((p, idx) => {
@@ -471,6 +622,7 @@ export class AntigravityDispatcher {
           `   - viewport: ${p.viewport} (${p.width}x${p.height})`
         );
       });
+      lines.push(...formatMultiAgentRosterBlock(roster));
     } else {
       const p = targets[0];
       lines.push(
@@ -491,6 +643,39 @@ export class AntigravityDispatcher {
       ``,
       `## Clichés de IA estrictamente prohibidos`,
       ...plan.forbiddenCliches.map((c) => `- NO: ${c}`),
+      ``,
+      `## Reglas de Copy Humano (Humanizer${plan.copySkill ? ` · ${plan.copySkill.skillFile}` : ""})`,
+      ...HUMANIZER_COMPACT_RULES.map((r) => `- ${r}`),
+      ...(plan.recommendedViewport !== "mobile"
+        ? [
+            ``,
+            `## Contrato Multi-Resolución (Mobile + 720p + 1080p + 2K/4K)`,
+            ...RESPONSIVE_FLUID_RULES.map((r) => `- ${r}`)
+          ]
+        : []),
+      ...(skillDigest
+        ? [
+            ``,
+            `## Contrato Activo de la Skill (${plan.primarySkill?.name || plan.workflowName})`,
+            skillDigest
+          ]
+        : []),
+      ...(dsTokensSummary && designSystem
+        ? [
+            ``,
+            `## Tokens Activos del Design System (${designSystem.name})`,
+            "```css",
+            dsTokensSummary,
+            "```"
+          ]
+        : []),
+      ...(complexity.useMultiAgent
+        ? [
+            ``,
+            `## Modo Multi-Agente Paralelo (recomendado para múltiples pantallas)`,
+            `- Esta solicitud abarca múltiples frames/pantallas. Crea primero los frames necesarios con \`canvas_create_prototype\` y luego lanza subagentes en paralelo con \`invoke_subagent(TypeName: "self", Role: ..., Prompt: ...)\` (1 subagente por frame) asignando a cada uno su \`agentId\`, \`name\`, \`colorHue\` y llamando a \`canvas_agent_presence\` para mostrar sus cursores en vivo en el canvas.`
+          ]
+        : []),
       ...(plan.useMobbinPatterns
         ? [
             ``,
@@ -581,6 +766,22 @@ export class AntigravityDispatcher {
       ``
     ];
 
+    const roster = this.agents
+      ? this.agents.buildRosterForTargets(
+          targets.map((t) => ({
+            id: t.prototype.id,
+            title: t.prototype.title,
+            roleHint: t.skill?.name || "Libre"
+          }))
+        )
+      : [];
+    if (roster.length > 0 && this.agents) {
+      void this.agents.seedRosterPresence(
+        roster,
+        mode === "redesign" ? "Rediseñando frame…" : "Diseñando frame…"
+      );
+    }
+
     if (isMulti) {
       lines.push(`## Frames a diseñar lado a lado (${targets.length})`);
       targets.forEach((t, idx) => {
@@ -594,6 +795,7 @@ export class AntigravityDispatcher {
             : `   - designSkill: Libre (sin skill específica)`
         );
       });
+      lines.push(...formatMultiAgentRosterBlock(roster));
     } else {
       const t = targets[0];
       const ds = t.designSystem ?? sharedDesignSystem ?? null;
@@ -628,7 +830,21 @@ export class AntigravityDispatcher {
       );
     }
 
-    lines.push(``, `## Brief del usuario`, prompt, ``, `## Instrucciones de ejecución`);
+    const hasDesktopTarget = targets.some((t) => t.prototype.viewport !== "mobile");
+    lines.push(
+      ``,
+      `## Brief del usuario`,
+      prompt,
+      ...(hasDesktopTarget
+        ? [
+            ``,
+            `## Contrato Multi-Resolución (Mobile + 720p + 1080p + 2K/4K)`,
+            ...RESPONSIVE_FLUID_RULES.map((r) => `- ${r}`)
+          ]
+        : []),
+      ``,
+      `## Instrucciones de ejecución`
+    );
     if (isMulti) {
       lines.push(
         `1. Lee cada \`designSkillFile\` único listado arriba antes de diseñar su frame correspondiente.`,
@@ -697,9 +913,14 @@ export class AntigravityDispatcher {
         ? path.join(home, ".claude", "skills", skill.id, "SKILL.md").replace(/\\/g, "/")
         : null;
 
+    const complexity = classifyTaskComplexity({
+      kind: "create-skill",
+      prompt
+    });
     const lines: string[] = [
       `[Riquex Canvas Design — Crear Skill]`,
       `conversationId: ${conversationId}`,
+      ...formatComplexityHeader(complexity),
       `skillId: ${skill.id}`,
       `skillName: "${skill.name}"`,
       `skillFile: ${skill.skillFile}`,
@@ -733,10 +954,11 @@ export class AntigravityDispatcher {
       `status: ready`,
       "---",
       "```",
-      `3. Redacta reglas concretas, accionables y sin relleno genérico (estética, tipografía, color y contraste, layout/espaciado, componentes, motion y prohibiciones).`,
+      `3. Redacta reglas concretas, accionables y sin relleno genérico (estética, tipografía, color y contraste, layout/espaciado, componentes, motion y prohibiciones explícitas con valores medibles en px/rem/OKLCH/WCAG).`,
       ...(globalTarget
         ? [`4. Copia también exactamente el mismo \`SKILL.md\` en \`${globalTarget}\`.`]
-        : [])
+        : []),
+      `${globalTarget ? "5" : "4"}. **Gate obligatorio de validación:** al guardar \`SKILL.md\`, llama a \`canvas_validate_skill("${skill.id}")\`. Si \`mustFixBeforeFinish\` es \`true\`, corrige TODOS los bloqueantes reportados y vuelve a validar hasta obtener \`ok: true\` antes de responder.`
     ];
 
     try {
@@ -783,9 +1005,24 @@ export class AntigravityDispatcher {
       .join(path.dirname(system.tokensFile), "system.json")
       .replace(/\\/g, "/");
 
+    const complexity = classifyTaskComplexity({
+      kind: "create-design-system",
+      prompt,
+      designSystemOrigin: origin,
+      attachmentCount: referenceImages.length
+    });
+    const skillRegistry = new DesignSkillRegistry(this.store);
+    const dsAuthoringSkill =
+      (await skillRegistry.resolveSkillRef("design-md")) ??
+      (await skillRegistry.resolveSkillRef("design-system"));
+    const dsAuthoringDigest = dsAuthoringSkill
+      ? extractSkillContractDigest(dsAuthoringSkill.skillFile, 1100)
+      : null;
+
     const lines: string[] = [
       `[Riquex Canvas Design — Crear Design System]`,
       `conversationId: ${conversationId}`,
+      ...formatComplexityHeader(complexity),
       `designSystemId: ${system.id}`,
       `designSystemName: "${system.name}"`,
       `mode: ${system.mode}`,
@@ -794,6 +1031,12 @@ export class AntigravityDispatcher {
       `tokensUrl: ${system.tokensUrl}`,
       `systemMetaFile: ${systemMetaFile}`,
       `docFile: ${system.docFile}`,
+      ...(dsAuthoringSkill
+        ? [
+            `designSystemGuideSkillId: ${dsAuthoringSkill.id}`,
+            `designSystemGuideSkillFile: ${dsAuthoringSkill.skillFile}`
+          ]
+        : []),
       ...(sourcePrototype
         ? [
             `sourcePrototypeId: ${sourcePrototype.id}`,
@@ -846,6 +1089,19 @@ export class AntigravityDispatcher {
             : `Crea un Design System completo, coherente y con contraste WCAG AA+ llamado "${system.name}" en modo ${system.mode}.`),
       ``,
       `## Instrucciones de ejecución`,
+      ...(dsAuthoringSkill
+        ? [
+            `0. **Skill obligatoria (\`${dsAuthoringSkill.name}\`):** lee obligatoriamente \`designSystemGuideSkillFile\` (${dsAuthoringSkill.skillFile}) antes de redactar. (Omite la sección de Stitch MCP y aplica estrictamente su metodología de síntesis semántica: Atmósfera, Paleta con nombre descriptivo + código exacto + rol funcional, Reglas Tipográficas, Anatomía de Componentes con geometría/elevación y Principios de Layout).`
+          ]
+        : []),
+      ...(dsAuthoringDigest && dsAuthoringSkill
+        ? [
+            ``,
+            `### Guía activa de Design System (${dsAuthoringSkill.name})`,
+            dsAuthoringDigest,
+            ``
+          ]
+        : []),
       origin === "images"
         ? [
             `1. **Inspección multimodal obligatoria:** abre TODAS las imágenes de referencia listadas arriba en paralelo con \`read_file\`.`,
@@ -864,7 +1120,8 @@ export class AntigravityDispatcher {
         ? [
             `5. Construye el frame Style Guide vivo en \`specimenPrototypeFile\` (${this.store.prototypeHtmlPath(specimenPrototype.id)}), enlazando \`<link rel="stylesheet" href="${system.tokensUrl}" />\` y mostrando swatches reales con sus códigos, escala tipográfica, botones, inputs, cards, chips y navegación fieles al sistema. Al guardar, llama 1 vez a \`canvas_snapshot_prototype("${specimenPrototype.id}")\` y abre las capturas con \`read_file\`${origin === "images" ? " comparando visualmente el Style Guide contra las imágenes de referencia; si notas desviación de tono, radios o atmósfera, ajusta `tokens.css` y el Style Guide antes de cerrar" : " para verificarlo visualmente"}.`
           ]
-        : [])
+        : []),
+      `${specimenPrototype ? "6" : "5"}. **Gate obligatorio de validación:** llama a \`canvas_validate_design_system("${system.id}")\`. Si \`mustFixBeforeFinish\` es \`true\` (tokens faltantes, contraste WCAG < 4.5:1, \`DESIGN.md\` incompleto, \`status\` != \`ready\` o Style Guide sin enlazar), corrige TODOS los bloqueantes y vuelve a validar hasta obtener \`ok: true\` antes de responder.`
     ];
 
     try {
@@ -1029,9 +1286,49 @@ export class AntigravityDispatcher {
             ...h.invisibleSections.map((i) => `  * \`${i.selector}\` — ${i.detail}`)
           ]
         : []),
+      ...(h.scaleIssues.length > 0
+        ? [
+            `- scaleIssues (${h.scaleIssues.length}):`,
+            ...h.scaleIssues.map(
+              (i) => `  * [${i.kind}]${i.selector ? ` \`${i.selector}\`` : ""} — ${i.detail}`
+            )
+          ]
+        : []),
       `- brokenImages: ${h.brokenImages.length ? h.brokenImages.join(", ") : "0"}`,
       `- consoleErrors: ${h.consoleErrors.length ? h.consoleErrors.join(" | ") : "0"}`,
       `- smallTouchTargets: ${h.smallTouchTargets}${h.smallTouchTargetSelectors.length ? ` (${h.smallTouchTargetSelectors.join(", ")})` : ""}, emptyLinks: ${h.emptyLinks}`,
+      ...(snapshot.responsiveReports && snapshot.responsiveReports.length > 0
+        ? [
+            ``,
+            `## Auditoría Multi-Resolución Automática`,
+            ...snapshot.responsiveReports.flatMap((rep) => {
+              const linesForRep = [
+                `- **${rep.label}** (${rep.width}×${rep.height}): ${rep.ok ? "OK (0 bloqueantes)" : `FALLO (${rep.blockingReasons.join(" | ")})`}`
+              ];
+              for (const ov of rep.domHealth.overflowIssues) {
+                linesForRep.push(
+                  `  * [overflow/${ov.kind}] \`${ov.selector}\` (+${ov.overflowPx}px)${ov.detail ? ` — ${ov.detail}` : ""}`
+                );
+              }
+              for (const ol of rep.domHealth.overlapIssues) {
+                linesForRep.push(
+                  `  * [overlap/${ol.kind}] \`${ol.selector}\`${ol.occluderSelector ? ` tapado por \`${ol.occluderSelector}\`` : ""} — ${ol.detail}`
+                );
+              }
+              for (const sc of rep.domHealth.scaleIssues) {
+                linesForRep.push(
+                  `  * [scale/${sc.kind}]${sc.selector ? ` \`${sc.selector}\`` : ""} — ${sc.detail}`
+                );
+              }
+              if (rep.key === "mobile" && rep.domHealth.smallTouchTargets > 0) {
+                linesForRep.push(
+                  `  * [touch] ${rep.domHealth.smallTouchTargets} botones < 44px (${rep.domHealth.smallTouchTargetSelectors.join(", ")})`
+                );
+              }
+              return linesForRep;
+            })
+          ]
+        : []),
       `- impeccableFindings: ${snapshot.impeccableFindingsCount}`,
       ...(snapshot.antiSlopReport
         ? [
@@ -1051,13 +1348,23 @@ export class AntigravityDispatcher {
           ? [snapshot.capturePath]
           : [];
 
-    const captureSection =
-      allCaptures.length > 1
+    const captureSection = [
+      ...(allCaptures.length > 1
         ? [
             `captureCount: ${allCaptures.length} (página completa dividida en bandas verticales de arriba a abajo)`,
             ...allCaptures.map((p, idx) => `capturePath_${idx + 1}: ${p}`)
           ]
-        : [`capturePath: ${snapshot.capturePath}`];
+        : [`capturePath: ${snapshot.capturePath}`]),
+      ...(snapshot.mobileCapturePaths?.length
+        ? snapshot.mobileCapturePaths.map((p, idx) => `mobileCapturePath_${idx + 1}: ${p}`)
+        : []),
+      ...(snapshot.compactCapturePaths?.length
+        ? snapshot.compactCapturePaths.map((p, idx) => `compact720CapturePath_${idx + 1}: ${p}`)
+        : []),
+      ...(snapshot.wideCapturePaths?.length
+        ? snapshot.wideCapturePaths.map((p, idx) => `wide2KCapturePath_${idx + 1}: ${p}`)
+        : [])
+    ];
 
     const prompt = [
       `[Riquex Canvas Design — Revisión Visual]`,
@@ -1081,6 +1388,76 @@ export class AntigravityDispatcher {
         `--title=Revisión visual: ${prototype.title}`,
         conversationId,
         prompt
+      ]);
+      return { dispatched: true, conversationId };
+    } catch (err) {
+      return {
+        dispatched: false,
+        reason: err instanceof Error ? err.message : String(err)
+      };
+    }
+  }
+
+  /**
+   * Dispatches the user's answers (or skip decision) from an interactive
+   * Canvas Clarification Modal back to the linked Antigravity conversation.
+   */
+  async dispatchClarificationAnswers(
+    session: ClarificationSession,
+    skipped = false
+  ): Promise<DispatchResult> {
+    const conversationId = session.conversationId;
+    if (!conversationId) {
+      return {
+        dispatched: false,
+        reason: "Esta sesión de clarificación no tiene conversación vinculada."
+      };
+    }
+
+    const complexity = classifyTaskComplexity({
+      kind: "clarification-resume",
+      prompt: session.originalPrompt,
+      workflowId: session.workflowId ?? null
+    });
+
+    const answerLines = skipped
+      ? [
+          `- El usuario eligió **"Decide tú (saltar)"**: toma decisiones opinadas, coherentes y de alto criterio para cualquier detalle abierto y ejecuta el diseño de inmediato sin hacer más preguntas.`
+        ]
+      : session.answers.map((a, idx) => {
+          const parts: string[] = [];
+          if (a.selectedLabels.length > 0) parts.push(a.selectedLabels.join(", "));
+          if (a.customText?.trim()) parts.push(a.customText.trim());
+          return `${idx + 1}. **${a.question}** → ${parts.join(" · ") || "(sin respuesta)"}`;
+        });
+
+    const lines: string[] = [
+      `[Riquex Canvas Design — Respuestas de Clarificación]`,
+      `clarificationId: ${session.id}`,
+      `conversationId: ${conversationId}`,
+      `targetKind: ${session.targetKind}`,
+      ...(session.targetId ? [`targetId: ${session.targetId}`] : []),
+      ...(session.workflowId ? [`workflowId: ${session.workflowId}`] : []),
+      ...(session.designSkillId ? [`designSkillId: ${session.designSkillId}`] : []),
+      ...(session.designSystemId ? [`designSystemId: ${session.designSystemId}`] : []),
+      ...formatComplexityHeader(complexity),
+      ...(session.originalPrompt
+        ? [``, `## Solicitud original`, session.originalPrompt]
+        : []),
+      ``,
+      skipped ? `## Decisión del usuario` : `## Respuestas del usuario`,
+      ...answerLines,
+      ``,
+      `## Siguiente paso`,
+      `Con este brief completo, ejecuta ahora el diseño (${session.targetKind}) siguiendo el flujo y el Gate obligatorio correspondiente (snapshot + Anti-Slop/Humanizer para frame, \`canvas_validate_design_system\` para Design System o \`canvas_validate_skill\` para skill). No vuelvas a pedir clarificación.`
+    ];
+
+    try {
+      await this.runAgentApi([
+        "send-message",
+        `--title=Clarificación: ${session.title}`,
+        conversationId,
+        lines.join("\n")
       ]);
       return { dispatched: true, conversationId };
     } catch (err) {

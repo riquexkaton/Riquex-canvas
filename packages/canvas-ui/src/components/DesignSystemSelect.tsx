@@ -126,7 +126,7 @@ export function DesignSystemSelect({
         />
       </button>
 
-      <FloatingPortal>
+      <FloatingPortal id="cs-portal-root">
         <AnimatePresence>
           {open && (
             <div

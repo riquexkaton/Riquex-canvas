@@ -49,8 +49,25 @@ body,
   padding: 0;
   background-color: var(--cs-shell);
   color: var(--cs-ink);
-  font-family: var(--font-sans);
+  font-family: var(--font-sans) !important;
   letter-spacing: -0.01em;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+#cs-portal-root,
+[data-floating-ui-portal] {
+  font-family: var(--font-sans) !important;
+  letter-spacing: -0.01em;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+code,
+kbd,
+pre,
+.font-mono {
+  font-family: var(--font-mono) !important;
 }
 
 .os-squircle {

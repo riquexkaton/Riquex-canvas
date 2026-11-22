@@ -6,7 +6,10 @@ import { serve, upgradeWebSocket } from "@hono/node-server";
 import { WebSocketServer } from "ws";
 import type { WSContext } from "hono/ws";
 import {
+  AgentPresenceInputSchema,
   ApplyDesignSystemInputSchema,
+  ClarificationAnswerSchema,
+  CreateClarificationInputSchema,
   CreateCommentInputSchema,
   CreateCustomSkillInputSchema,
   CreateDesignSystemInputSchema,
@@ -20,6 +23,7 @@ import {
   WsEvent
 } from "@riquex/shared";
 import { buildSkeletonHtml, CanvasStore } from "./store.js";
+import { AgentPresenceManager } from "./agents.js";
 import { AntigravityDispatcher } from "./dispatcher.js";
 import { scanPrototypeWithImpeccable } from "./impeccable.js";
 import { DesignSkillRegistry } from "./skills.js";
@@ -65,9 +69,14 @@ function broadcast(event: WsEvent) {
   }
 }
 
-const dispatcher = new AntigravityDispatcher(store, (comment) => {
-  broadcast({ type: "comment:updated", comment });
-});
+const agents = new AgentPresenceManager(store, broadcast);
+const dispatcher = new AntigravityDispatcher(
+  store,
+  (comment) => {
+    broadcast({ type: "comment:updated", comment });
+  },
+  agents
+);
 
 const snapshots = new SnapshotBroker(store, broadcast);
 const skills = new DesignSkillRegistry(store);
@@ -140,17 +149,101 @@ app.get("/api/health", (c) =>
 
 // Initial full state
 app.get("/api/state", async (c) => {
-  const [prototypes, comments] = await Promise.all([
+  const [prototypes, comments, clarifications] = await Promise.all([
     store.listPrototypes(),
-    store.listComments()
+    store.listComments(),
+    store.listClarifications()
   ]);
   return c.json({
     prototypes,
     comments,
+    clarifications,
+    agents: agents.listAgents(),
     serverConversationId,
     agentapiAvailable: dispatcher.isAgentApiAvailable(),
     workspaceDir
   });
+});
+
+// Live Multi-Agent Presence & Cursors API
+app.get("/api/agents", (c) => {
+  return c.json({ agents: agents.listAgents() });
+});
+
+app.post("/api/agents/presence", async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const parsed = AgentPresenceInputSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.flatten() }, 400);
+  }
+  const state = await agents.upsertPresence(parsed.data);
+  return c.json({ ok: true, agent: state });
+});
+
+app.delete("/api/agents/:id", (c) => {
+  const id = c.req.param("id");
+  const ok = agents.removeAgent(id);
+  return c.json({ ok });
+});
+
+// Interactive AI Design Clarifications
+app.get("/api/clarifications", async (c) => {
+  return c.json(await store.listClarifications());
+});
+
+app.post("/api/clarifications", async (c) => {
+  const body = await c.req.json();
+  const parsed = CreateClarificationInputSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.flatten() }, 400);
+  }
+  const session = await store.createClarification({
+    ...parsed.data,
+    conversationId: parsed.data.conversationId ?? serverConversationId
+  });
+  broadcast({ type: "clarification:created", clarification: session });
+  return c.json(session, 201);
+});
+
+app.post("/api/clarifications/:id/answer", async (c) => {
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const rawAnswers = Array.isArray(body?.answers) ? body.answers : [];
+  const answers = rawAnswers
+    .map((a: unknown) => ClarificationAnswerSchema.safeParse(a))
+    .filter((r: { success: boolean }) => r.success)
+    .map((r: { data: unknown }) => r.data);
+
+  const updated = await store.updateClarification(id, {
+    status: "answered",
+    answers
+  });
+  if (!updated) return c.json({ error: "Clarificación no encontrada" }, 404);
+  broadcast({ type: "clarification:updated", clarification: updated });
+
+  const dispatchResult = await dispatcher.dispatchClarificationAnswers(updated, false);
+  return c.json({ ok: true, clarification: updated, ...dispatchResult });
+});
+
+app.post("/api/clarifications/:id/skip", async (c) => {
+  const id = c.req.param("id");
+  const updated = await store.updateClarification(id, {
+    status: "skipped",
+    answers: []
+  });
+  if (!updated) return c.json({ error: "Clarificación no encontrada" }, 404);
+  broadcast({ type: "clarification:updated", clarification: updated });
+
+  const dispatchResult = await dispatcher.dispatchClarificationAnswers(updated, true);
+  return c.json({ ok: true, clarification: updated, ...dispatchResult });
+});
+
+app.delete("/api/clarifications/:id", async (c) => {
+  const id = c.req.param("id");
+  const ok = await store.deleteClarification(id);
+  if (!ok) return c.json({ error: "Clarificación no encontrada" }, 404);
+  broadcast({ type: "clarification:deleted", clarificationId: id });
+  return c.json({ ok: true });
 });
 
 // Prototypes CRUD
@@ -386,7 +479,15 @@ app.get("/api/skills/:id/content", async (c) => {
   const id = c.req.param("id");
   const data = await skills.readSkillMarkdown(id);
   if (!data) return c.json({ error: "Skill no encontrada" }, 404);
-  return c.json(data);
+  const validation = data.skill.isCustom ? await skills.validateCustomSkill(id) : null;
+  return c.json({ ...data, validation });
+});
+
+app.get("/api/skills/:id/validate", async (c) => {
+  const id = c.req.param("id");
+  const report = await skills.validateCustomSkill(id);
+  if (!report) return c.json({ error: "Skill no encontrada" }, 404);
+  return c.json(report);
 });
 
 app.put("/api/skills/:id/content", async (c) => {
@@ -1043,7 +1144,10 @@ app.post("/api/snapshots/:requestId", async (c) => {
     width: typeof body?.width === "number" ? body.width : undefined,
     height: typeof body?.height === "number" ? body.height : undefined,
     totalHeight: typeof body?.totalHeight === "number" ? body.totalHeight : undefined,
-    domHealth: body?.domHealth
+    domHealth: body?.domHealth,
+    responsiveCaptures: Array.isArray(body?.responsiveCaptures)
+      ? body.responsiveCaptures
+      : undefined
   });
   return c.json(res, res.ok ? 200 : 404);
 });
@@ -1056,7 +1160,9 @@ app.post("/api/prototypes/:id/snapshot", async (c) => {
     const snap = await snapshots.requestSnapshot(id, {
       maxWidth: typeof body?.maxWidth === "number" ? body.maxWidth : 920,
       quality: typeof body?.quality === "number" ? body.quality : 0.74,
-      label: typeof body?.label === "string" ? body.label : "Inspeccionando…"
+      label: typeof body?.label === "string" ? body.label : "Inspeccionando…",
+      checkResponsive:
+        typeof body?.checkResponsive === "boolean" ? body.checkResponsive : undefined
     });
     return c.json(snap);
   } catch (err) {
@@ -1151,14 +1257,17 @@ app.get("/api/events", async () => {
         sseClients.delete(listener);
       };
 
-      const [prototypes, comments] = await Promise.all([
+      const [prototypes, comments, clarifications] = await Promise.all([
         store.listPrototypes(),
-        store.listComments()
+        store.listComments(),
+        store.listClarifications()
       ]);
       const syncEvent: WsEvent = {
         type: "state:sync",
         prototypes,
         comments,
+        clarifications,
+        agents: agents.listAgents(),
         serverConversationId,
         agentapiAvailable: dispatcher.isAgentApiAvailable(),
         workspaceDir
@@ -1187,14 +1296,17 @@ app.get(
   upgradeWebSocket(() => ({
     async onOpen(_event, ws) {
       wsClients.add(ws);
-      const [prototypes, comments] = await Promise.all([
+      const [prototypes, comments, clarifications] = await Promise.all([
         store.listPrototypes(),
-        store.listComments()
+        store.listComments(),
+        store.listClarifications()
       ]);
       const syncEvent: WsEvent = {
         type: "state:sync",
         prototypes,
         comments,
+        clarifications,
+        agents: agents.listAgents(),
         serverConversationId,
         agentapiAvailable: dispatcher.isAgentApiAvailable(),
         workspaceDir
@@ -1211,7 +1323,7 @@ app.get(
 registerPreviewRoutes(app, store, bridgeDistPath);
 
 // Unified MCP Streamable HTTP endpoint (/mcp) via @modelcontextprotocol/hono
-const mcpSubApp = createMcpSubApp(store, broadcast, snapshots);
+const mcpSubApp = createMcpSubApp(store, broadcast, snapshots, agents);
 app.route("/mcp", mcpSubApp);
 
 // Serve built Canvas UI static assets independent of process.cwd() (critical when launched as an Antigravity Sidecar)
@@ -1268,7 +1380,7 @@ if (fs.existsSync(uiDistDir)) {
 }
 
 // Start Chokidar v6 hot-reload watcher (prototypes + canvas-ui bundle)
-startPrototypeWatcher(store, broadcast, uiDistDir);
+startPrototypeWatcher(store, broadcast, uiDistDir, agents);
 
 // Start Hono Node server with native WebSocket server
 const wss = new WebSocketServer({ noServer: true });

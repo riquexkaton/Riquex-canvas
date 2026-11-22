@@ -4,7 +4,12 @@ import crypto from "node:crypto";
 import {
   CanvasComment,
   CanvasCommentSchema,
+  ClarificationAnswer,
+  ClarificationSession,
+  ClarificationSessionSchema,
+  ClarificationStatus,
   CommentStatus,
+  CreateClarificationInput,
   CreateCommentInput,
   CreatePrototypeInput,
   DesignSkillRef,
@@ -178,6 +183,7 @@ export class CanvasStore {
   readonly canvasDir: string;
   readonly capturesDir: string;
   readonly commentsFile: string;
+  readonly clarificationsFile: string;
   readonly designSystemDir: string;
   readonly designSystemsDir: string;
   readonly workspaceSkillsDir: string;
@@ -188,6 +194,7 @@ export class CanvasStore {
     this.canvasDir = path.join(workspaceDir, ".canvas");
     this.capturesDir = path.join(this.canvasDir, "captures");
     this.commentsFile = path.join(this.canvasDir, "comments.json");
+    this.clarificationsFile = path.join(this.canvasDir, "clarifications.json");
     this.designSystemDir = path.join(workspaceDir, "design-system");
     this.designSystemsDir = path.join(this.designSystemDir, "systems");
     this.workspaceSkillsDir = path.join(this.canvasDir, "skills");
@@ -203,6 +210,11 @@ export class CanvasStore {
       await fs.access(this.commentsFile);
     } catch {
       await fs.writeFile(this.commentsFile, "[]\n", "utf-8");
+    }
+    try {
+      await fs.access(this.clarificationsFile);
+    } catch {
+      await fs.writeFile(this.clarificationsFile, "[]\n", "utf-8");
     }
   }
 
@@ -521,6 +533,92 @@ export class CanvasStore {
     const filtered = comments.filter((c) => c.id !== id);
     if (filtered.length === comments.length) return false;
     await this.saveComments(filtered);
+    return true;
+  }
+
+  // ── Interactive AI Design Clarifications ──
+
+  async listClarifications(): Promise<ClarificationSession[]> {
+    try {
+      const raw = await fs.readFile(this.clarificationsFile, "utf-8");
+      const arr = JSON.parse(raw);
+      if (!Array.isArray(arr)) return [];
+      const out: ClarificationSession[] = [];
+      for (const item of arr) {
+        const parsed = ClarificationSessionSchema.safeParse(item);
+        if (parsed.success) out.push(parsed.data);
+      }
+      return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    } catch {
+      return [];
+    }
+  }
+
+  private async saveClarifications(sessions: ClarificationSession[]): Promise<void> {
+    await fs.mkdir(this.canvasDir, { recursive: true });
+    await fs.writeFile(
+      this.clarificationsFile,
+      JSON.stringify(sessions.slice(0, 30), null, 2) + "\n",
+      "utf-8"
+    );
+  }
+
+  async getClarification(id: string): Promise<ClarificationSession | null> {
+    const all = await this.listClarifications();
+    return all.find((c) => c.id === id) ?? null;
+  }
+
+  async createClarification(
+    input: CreateClarificationInput
+  ): Promise<ClarificationSession> {
+    const now = new Date().toISOString();
+    const session: ClarificationSession = ClarificationSessionSchema.parse({
+      id: `clr_${crypto.randomBytes(5).toString("hex")}`,
+      title: input.title,
+      context: input.context,
+      targetKind: input.targetKind ?? "frame",
+      targetId: input.targetId ?? null,
+      conversationId: input.conversationId ?? null,
+      originalPrompt: input.originalPrompt,
+      workflowId: input.workflowId ?? null,
+      designSkillId: input.designSkillId ?? null,
+      designSystemId: input.designSystemId ?? null,
+      questions: input.questions,
+      status: "pending",
+      answers: [],
+      createdAt: now,
+      updatedAt: now
+    });
+    const all = await this.listClarifications();
+    all.unshift(session);
+    await this.saveClarifications(all);
+    return session;
+  }
+
+  async updateClarification(
+    id: string,
+    patch: { status?: ClarificationStatus; answers?: ClarificationAnswer[] }
+  ): Promise<ClarificationSession | null> {
+    const all = await this.listClarifications();
+    const idx = all.findIndex((c) => c.id === id);
+    if (idx === -1) return null;
+    const current = all[idx];
+    const updated: ClarificationSession = {
+      ...current,
+      status: patch.status ?? current.status,
+      answers: patch.answers ?? current.answers,
+      updatedAt: new Date().toISOString()
+    };
+    all[idx] = updated;
+    await this.saveClarifications(all);
+    return updated;
+  }
+
+  async deleteClarification(id: string): Promise<boolean> {
+    const all = await this.listClarifications();
+    const filtered = all.filter((c) => c.id !== id);
+    if (filtered.length === all.length) return false;
+    await this.saveClarifications(filtered);
     return true;
   }
 }

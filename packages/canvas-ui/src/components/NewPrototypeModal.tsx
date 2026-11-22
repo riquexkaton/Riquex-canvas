@@ -309,7 +309,7 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.94, y: 8 }}
             transition={M3_SPRING_SPATIAL}
-            className="os-squircle w-full max-w-md overflow-hidden rounded-[28px] border border-[var(--cs-outline)] bg-[var(--cs-shell)] p-5"
+            className="os-squircle w-full max-w-md overflow-hidden rounded-[28px] bg-[var(--cs-shell)] p-5 shadow-2xl"
           >
             {/* Header */}
             <div className="mb-3.5 flex items-center justify-between gap-3">

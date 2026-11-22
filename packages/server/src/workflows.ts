@@ -180,6 +180,7 @@ export interface ResolvedWorkflowPlan {
   secondaryReferenceFile: string | null;
   qaSkill: DesignSkillRef | null;
   qaReferenceFile: string | null;
+  copySkill: DesignSkillRef | null;
   useMobbinPatterns: boolean;
   platformRules: string[];
   forbiddenCliches: string[];
@@ -505,6 +506,7 @@ export class DesignWorkflowRegistry {
 
     const qaSkill = bp.qaSkillId ? await this.skills.resolveSkillRef(bp.qaSkillId) : null;
     const qaReferenceFile = resolveOptionalRefFile(qaSkill, bp.qaReferenceRelPath);
+    const copySkill = await this.skills.resolveSkillRef("humanizer");
 
     const useMobbin =
       bp.supportsMobbin &&
@@ -527,6 +529,7 @@ export class DesignWorkflowRegistry {
       secondaryReferenceFile,
       qaSkill,
       qaReferenceFile,
+      copySkill,
       useMobbinPatterns: useMobbin,
       platformRules: bp.platformRules,
       forbiddenCliches: bp.forbiddenCliches

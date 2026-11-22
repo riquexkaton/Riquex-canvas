@@ -62,7 +62,7 @@ export function DialogModal() {
             onKeyDown={(e) => {
               if (e.key === "Escape") close();
             }}
-            className="os-squircle w-full max-w-sm overflow-hidden rounded-[28px] border border-[var(--cs-outline)] bg-[var(--cs-shell)] p-5"
+            className="os-squircle w-full max-w-sm overflow-hidden rounded-[28px] bg-[var(--cs-shell)] p-5 shadow-2xl"
           >
             <div className="mb-3 flex items-center justify-between gap-3">
               <h3 className="text-[14px] font-medium text-[var(--cs-ink)]">{dialog.title}</h3>

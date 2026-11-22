@@ -308,7 +308,7 @@ export function WorkflowSelect({
         />
       </button>
 
-      <FloatingPortal>
+      <FloatingPortal id="cs-portal-root">
         <AnimatePresence>
           {open && (
             <div
@@ -325,7 +325,7 @@ export function WorkflowSelect({
                 animate={{ opacity: 1, scale: 1, y: 0 }}
                 exit={{ opacity: 0, scale: 0.96, y: placement.startsWith("top") ? 4 : -4 }}
                 transition={M3_SPRING_FAST}
-                className="os-squircle w-[304px] overflow-hidden rounded-[22px] border border-[var(--cs-outline)] bg-[var(--cs-shell)] p-2 shadow-2xl"
+                className="os-squircle w-[304px] overflow-hidden rounded-[22px] bg-[var(--cs-shell)] p-2 shadow-[0_14px_36px_rgba(0,0,0,0.45)]"
               >
                 {/* Segmented Mode Tabs (matching CreateDesignSystemModal squircle tabs) */}
                 <div className="os-squircle mb-2 grid grid-cols-2 gap-1 rounded-[16px] bg-[var(--cs-surface)] p-1">

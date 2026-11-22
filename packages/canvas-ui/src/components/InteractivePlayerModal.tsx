@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   AppWindow,
+  ChevronUp,
   Crosshair,
+  Laptop,
   Maximize2,
   Monitor,
   RefreshCw,
@@ -17,16 +19,18 @@ import { M3_EASE_EFFECTS, M3_SPRING_FAST, M3_SPRING_SPATIAL } from "../lib/motio
 import { ConcaveCorner } from "./ConcaveCorner";
 import { Tooltip } from "./Tooltip";
 
-type PlayerViewport = "full" | "desktop" | "tablet" | "mobile";
+type PlayerViewport = "full" | "desktop" | "laptop720" | "tablet" | "mobile";
 
 const PLAYER_VIEWPORTS: Array<{
   id: PlayerViewport;
   label: string;
   width: string;
+  height?: string;
   icon: typeof Maximize2;
 }> = [
   { id: "full", label: "Pantalla completa", width: "100%", icon: Maximize2 },
   { id: "desktop", label: "Desktop (1200px)", width: "1200px", icon: Monitor },
+  { id: "laptop720", label: "Laptop 720p (1280×720)", width: "1280px", height: "720px", icon: Laptop },
   { id: "tablet", label: "Tablet (768px)", width: "768px", icon: Tablet },
   { id: "mobile", label: "Mobile (390px)", width: "390px", icon: Smartphone }
 ];
@@ -34,6 +38,8 @@ const PLAYER_VIEWPORTS: Array<{
 export function InteractivePlayerModal() {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [viewport, setViewport] = useState<PlayerViewport>("full");
+  const [notchHidden, setNotchHidden] = useState(false);
+  const [notchPeeking, setNotchPeeking] = useState(false);
 
   const {
     playingPrototypeId,
@@ -72,13 +78,23 @@ export function InteractivePlayerModal() {
     [allComments, prototype]
   );
 
-  // Reset default viewport when switching which prototype is playing
+  // Reset default viewport & notch visibility when switching which prototype is playing
   useEffect(() => {
     if (!prototype) return;
+    setNotchHidden(false);
+    setNotchPeeking(false);
     if (prototype.viewport === "mobile") setViewport("mobile");
     else if (prototype.viewport === "tablet") setViewport("tablet");
     else setViewport("full");
   }, [prototype?.id]);
+
+  // Unhide notch automatically whenever leaving fullscreen mode
+  useEffect(() => {
+    if (viewport !== "full") {
+      setNotchHidden(false);
+      setNotchPeeking(false);
+    }
+  }, [viewport]);
 
   // Sync bridge mode (interact vs DOM pick) with the live interactive iframe
   useEffect(() => {
@@ -95,6 +111,7 @@ export function InteractivePlayerModal() {
 
   const isPicking = mode === "pick";
   const activeVp = PLAYER_VIEWPORTS.find((v) => v.id === viewport) || PLAYER_VIEWPORTS[0];
+  const isNotchVisible = !notchHidden || notchPeeking;
 
   return (
     <AnimatePresence>
@@ -107,14 +124,30 @@ export function InteractivePlayerModal() {
           transition={M3_EASE_EFFECTS}
           className="absolute inset-0 z-40 flex flex-col overflow-hidden bg-[var(--cs-canvas)]"
         >
+          {/* Hover sensor strip to peek the notch back when folded in fullscreen */}
+          {viewport === "full" && notchHidden && !notchPeeking && (
+            <div
+              onMouseEnter={() => setNotchPeeking(true)}
+              className="absolute left-1/2 top-0 z-50 flex h-3.5 w-44 -translate-x-1/2 cursor-pointer items-start justify-center"
+            >
+              <span className="mt-1 h-1 w-12 rounded-full bg-[var(--cs-ink)]/35 transition-colors hover:bg-[var(--cs-primary)]" />
+            </div>
+          )}
+
           {/* Welded Top Caelestia Control Notch for Interactive Play Mode */}
           <div className="pointer-events-none absolute left-0 right-0 top-0 z-50 flex justify-center">
             <motion.div
               initial={{ y: -24, opacity: 0 }}
-              animate={{ y: 0, opacity: 1 }}
+              animate={{
+                y: isNotchVisible ? 0 : -46,
+                opacity: isNotchVisible ? 1 : 0
+              }}
               exit={{ y: -20, opacity: 0 }}
               transition={M3_SPRING_SPATIAL}
-              className="pointer-events-auto relative"
+              onMouseLeave={() => {
+                if (notchHidden) setNotchPeeking(false);
+              }}
+              className={`${isNotchVisible ? "pointer-events-auto" : "pointer-events-none"} relative`}
             >
               <ConcaveCorner
                 position="top-left"
@@ -201,6 +234,37 @@ export function InteractivePlayerModal() {
                   </button>
                 </Tooltip>
 
+                {/* Fold notch in fullscreen so top-center navigation is never obstructed */}
+                {viewport === "full" && (
+                  <Tooltip
+                    label={notchHidden ? "Fijar barra superior" : "Ocultar barra superior"}
+                    description="Deja libre el borde superior (pasa el cursor arriba para mostrarla)"
+                    placement="bottom"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (notchHidden) {
+                          setNotchHidden(false);
+                          setNotchPeeking(false);
+                        } else {
+                          setNotchHidden(true);
+                          setNotchPeeking(false);
+                        }
+                      }}
+                      className={`flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
+                        notchHidden
+                          ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
+                          : "text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                      }`}
+                    >
+                      <ChevronUp
+                        className={`h-3.5 w-3.5 transition-transform ${notchHidden ? "rotate-180" : ""}`}
+                      />
+                    </button>
+                  </Tooltip>
+                )}
+
                 {/* Exit Back to Canvas */}
                 <Tooltip label="Volver al canvas" shortcut="ESC" placement="bottom">
                   <button
@@ -228,12 +292,13 @@ export function InteractivePlayerModal() {
               style={{
                 width: activeVp.width,
                 maxWidth: "100%",
-                height: "100%"
+                height: activeVp.height ?? "100%",
+                maxHeight: "100%"
               }}
-              className={`relative overflow-hidden bg-[var(--cs-canvas)] ${
+              className={`relative overflow-hidden bg-[var(--cs-shell)] ${
                 viewport === "full"
                   ? "rounded-none"
-                  : "os-squircle rounded-[30px] border border-[var(--cs-outline-strong)]"
+                  : "os-squircle rounded-[28px] shadow-[0_18px_48px_rgba(0,0,0,0.48)]"
               }`}
             >
               <iframe

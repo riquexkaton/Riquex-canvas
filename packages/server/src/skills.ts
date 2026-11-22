@@ -11,7 +11,9 @@ import {
   SkillCatalogItem,
   SkillsConfig,
   SkillsConfigSchema,
-  SkillsResponse
+  SkillsResponse,
+  SkillValidationCheck,
+  SkillValidationReport
 } from "@riquex/shared";
 import { CanvasStore } from "./store.js";
 
@@ -84,8 +86,184 @@ const CURATED_DESIGN_SKILLS: CuratedSkillDef[] = [
     skillFlag: "build-awwwards-quality-sites",
     repoUrl: "https://github.com/MengTo/Skills",
     matchIds: ["build-awwwards-quality-sites", "awwwards-quality-sites", "awwwards"]
+  },
+  {
+    id: "humanizer",
+    name: "Humanizer",
+    tagline: "Elimina patrones de texto robótico de IA (blader/humanizer) para copy natural y creíble.",
+    packageSpec: "blader/humanizer",
+    repoUrl: "https://github.com/blader/humanizer",
+    matchIds: ["humanizer"]
+  },
+  {
+    id: "design-md",
+    name: "Design MD (Google Stitch)",
+    tagline: "Guía de Google Labs para sintetizar Design Systems semánticos (DESIGN.md + tokens).",
+    packageSpec: "google-labs-code/stitch-skills",
+    skillFlag: "design-md",
+    repoUrl: "https://github.com/google-labs-code/stitch-skills",
+    matchIds: ["design-md", "design-system"]
+  },
+  {
+    id: "emil-design-eng",
+    name: "Emil Design Eng",
+    tagline: "Design engineering y micro-interacciones táctiles (Emil Kowalski — curvas, duraciones y pulido tipo Linear/Vercel).",
+    packageSpec: "emilkowalski/skills",
+    skillFlag: "emil-design-eng",
+    repoUrl: "https://github.com/emilkowalski/skills",
+    matchIds: ["emil-design-eng", "emilkowalski"]
   }
 ];
+
+/**
+ * Extracts a compact, token-efficient digest of a SKILL.md (or reference .md)
+ * so the dispatcher can embed the non-negotiable rules directly into the prompt.
+ */
+export function extractSkillContractDigest(
+  skillFile: string,
+  maxChars = 1100
+): string | null {
+  try {
+    if (!skillFile || !fs.existsSync(skillFile)) return null;
+    const raw = fs.readFileSync(skillFile, "utf-8");
+    const body = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").trim();
+    if (!body) return null;
+
+    const lines = body.split(/\r?\n/);
+    const kept: string[] = [];
+    let total = 0;
+
+    for (const line of lines) {
+      const t = line.trim();
+      if (!t) continue;
+      const isHeading = /^#{1,3}\s+/.test(t);
+      const isBullet = /^[-*•]\s+|^\d+\.\s+/.test(t);
+      const isRule =
+        /\b(NEVER|ALWAYS|MUST|PROHIBID|OBLIGATORI|DON'T|DO NOT|AVOID|EVITA|NO:|RULE|CONTRAST|WCAG|OKLCH)\b/i.test(
+          t
+        );
+
+      if (isHeading || isBullet || isRule || kept.length < 3) {
+        const compact = t.length > 180 ? `${t.slice(0, 177)}…` : t;
+        if (total + compact.length + 1 > maxChars) break;
+        kept.push(compact);
+        total += compact.length + 1;
+      }
+    }
+
+    return kept.length > 0 ? kept.join("\n") : body.slice(0, maxChars);
+  } catch {
+    return null;
+  }
+}
+
+export function evaluateSkillMarkdown(raw: string): SkillValidationReport {
+  const fmMatch = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  const fmBlock = fmMatch?.[1] ?? "";
+  const body = (fmMatch ? raw.slice(fmMatch[0].length) : raw).trim();
+
+  const readFm = (key: string): string => {
+    const m = fmBlock.match(new RegExp(`^${key}\\s*:\\s*(.+)$`, "mi"));
+    if (!m) return "";
+    return m[1].trim().replace(/^["']|["']$/g, "");
+  };
+
+  const name = readFm("name");
+  const description = readFm("description");
+  const status = readFm("status") || "ready";
+
+  const checks: SkillValidationCheck[] = [];
+
+  const fmOk = Boolean(fmMatch && name.length >= 2 && description.length >= 20 && status === "ready");
+  checks.push({
+    id: "frontmatter",
+    label: "Frontmatter YAML y estado",
+    ok: fmOk,
+    severity: "blocking",
+    detail: fmOk
+      ? `Válido ("${name}", status: ready)`
+      : !fmMatch
+        ? "Falta bloque frontmatter YAML (--- ... ---)"
+        : status !== "ready"
+          ? `Estado aún en "${status}" (debe ser "ready")`
+          : description.length < 20
+            ? "La descripción debe tener al menos 20 caracteres"
+            : "Falta name o description válidos"
+  });
+
+  const headings = body.match(/^#{2,3}\s+.+/gm) ?? [];
+  const depthOk = body.length >= 600 && headings.length >= 4;
+  checks.push({
+    id: "structure-depth",
+    label: "Profundidad y estructura",
+    ok: depthOk,
+    severity: "blocking",
+    detail: depthOk
+      ? `${body.length} caracteres · ${headings.length} secciones`
+      : `Requiere >= 600 caracteres y >= 4 secciones ## (actual: ${body.length} chars, ${headings.length} secciones)`
+  });
+
+  const hasConcreteSpecs =
+    /(#[0-9a-f]{3,6}|oklch\(|rgba?\(|\b\d+(?:px|rem|em|%)\b|4\.5:1|clamp\(|font-family|@import)/i.test(
+      body
+    );
+  checks.push({
+    id: "concrete-specs",
+    label: "Reglas medibles y concretas",
+    ok: hasConcreteSpecs,
+    severity: "blocking",
+    detail: hasConcreteSpecs
+      ? "Incluye valores técnicos concretos (colores, medidas, contraste o tipografía)"
+      : "Faltan valores concretos (px/rem, hex/OKLCH, ratios de contraste o familias tipográficas)"
+  });
+
+  const dims: Array<{ label: string; re: RegExp }> = [
+    { label: "estética/dirección", re: /\b(est[eé]tica|direcci[oó]n|filosof|atm[oó]sfera|identidad|visual|aesthetic|mood)\b/i },
+    { label: "tipografía", re: /\b(tipograf|fuente|font|display|serif|sans|mono|escala|hierarchy)\b/i },
+    { label: "color/contraste", re: /\b(color|paleta|contraste|wcag|oklch|superficie|surface|accent)\b/i },
+    { label: "layout/componentes", re: /\b(layout|composici[oó]n|espaciado|spacing|grid|card|bot[oó]n|componente|radio|radius)\b/i },
+    { label: "prohibiciones/anti-patrones", re: /\b(prohibid|evita|nunca|no usar|anti[- ]?patr|don'?t|never|avoid|slop)\b/i }
+  ];
+  const missingDims = dims.filter((d) => !d.re.test(body)).map((d) => d.label);
+  const dimsOk = missingDims.length === 0;
+  checks.push({
+    id: "five-dimensions",
+    label: "Cobertura de 5 dimensiones",
+    ok: dimsOk,
+    severity: missingDims.includes("prohibiciones/anti-patrones") ? "blocking" : "warning",
+    detail: dimsOk
+      ? "Cubre estética, tipografía, color, layout y prohibiciones"
+      : `Falta cubrir: ${missingDims.join(", ")}`
+  });
+
+  const hasStub =
+    /\b(?:TODO|TBD)\b/.test(body) ||
+    /\b(placeholder|escribe aqu[ií]|pendiente de redactar|lorem ipsum)\b/i.test(body);
+  checks.push({
+    id: "no-placeholders",
+    label: "Sin texto plantilla / TODO",
+    ok: !hasStub,
+    severity: "blocking",
+    detail: !hasStub ? "Contenido 100% redactado" : "Contiene placeholders o TODO pendientes"
+  });
+
+  const blockingReasons = checks
+    .filter((c) => !c.ok && c.severity === "blocking")
+    .map((c) => `${c.label}: ${c.detail}`);
+  const warningCount = checks.filter((c) => !c.ok && c.severity === "warning").length;
+  const score = Math.max(
+    0,
+    Math.round(100 - blockingReasons.length * 22 - warningCount * 8)
+  );
+
+  return {
+    ok: blockingReasons.length === 0,
+    mustFixBeforeFinish: blockingReasons.length > 0,
+    score,
+    blockingReasons,
+    checks
+  };
+}
 
 function normalizePosix(p: string): string {
   return p.replace(/\\/g, "/");
@@ -294,6 +472,7 @@ export class DesignSkillRegistry {
           status,
           pinned: false,
           hidden: hiddenSet.has(folderId),
+          validation: status === "ready" ? evaluateSkillMarkdown(raw) : null,
           capabilities: {
             isImpeccable: false,
             hasReferences,
@@ -419,6 +598,12 @@ export class DesignSkillRegistry {
     if (!skill) return null;
     const markdown = await fsp.readFile(skill.skillFile, "utf-8").catch(() => "");
     return { skill, markdown };
+  }
+
+  async validateCustomSkill(id: string): Promise<SkillValidationReport | null> {
+    const found = await this.readSkillMarkdown(id);
+    if (!found) return null;
+    return evaluateSkillMarkdown(found.markdown);
   }
 
   async saveCustomSkillMarkdown(id: string, markdown: string): Promise<DesignSkillDescriptor | null> {

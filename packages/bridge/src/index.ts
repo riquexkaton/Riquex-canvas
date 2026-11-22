@@ -584,7 +584,7 @@ function collectDomHealth() {
     detail?: string;
   }> = [];
   const overlapIssues: Array<{
-    kind: "blocked-cta" | "header-cover" | "text-collision";
+    kind: "blocked-cta" | "header-cover" | "text-collision" | "text-occluded";
     selector: string;
     occluderSelector?: string;
     detail: string;
@@ -608,6 +608,16 @@ function collectDomHealth() {
     detail: string;
   }> = [];
   const invisibleSections: Array<{ selector: string; detail: string }> = [];
+  const scaleIssues: Array<{
+    kind:
+      | "underscaled-hero"
+      | "tiny-wide-text"
+      | "dead-void"
+      | "unconstrained-prose"
+      | "short-viewport-clip";
+    selector?: string;
+    detail: string;
+  }> = [];
 
   const seenOverflowKeys = new Set<string>();
   const addOverflow = (item: typeof overflowIssues[number]) => {
@@ -886,6 +896,67 @@ function collectDomHealth() {
     }
   }
 
+  // 4b. Hit-test visible text blocks to detect images, cards, or floating elements covering text
+  const seenOccluded = new Set<string>();
+  const textHitCandidates = Array.from(
+    document.querySelectorAll("h1, h2, h3, h4, p, a, div, span, li, label")
+  ).slice(0, 140);
+  for (const el of textHitCandidates) {
+    if (overlapIssues.length >= 10) break;
+    if (isBridgeNode(el)) continue;
+    const direct = hasDirectText(el);
+    if (!direct || direct.length < 3) continue;
+    const cs = window.getComputedStyle(el);
+    if (!isVisiblyRendered(el, cs) || parseFloat(cs.opacity) < 0.45) continue;
+    if (cs.pointerEvents === "none") continue;
+    const rect = el.getBoundingClientRect();
+    if (
+      rect.width < 16 ||
+      rect.height < 10 ||
+      rect.top < 2 ||
+      rect.bottom > viewportHeight - 2 ||
+      rect.left < 2 ||
+      rect.right > viewportWidth - 2
+    ) {
+      continue;
+    }
+    const probePoints: Array<[number, number]> = [
+      [rect.left + rect.width * 0.5, rect.top + rect.height * 0.5],
+      [rect.left + Math.min(rect.width * 0.22, 36), rect.top + rect.height * 0.5]
+    ];
+    for (const [px, py] of probePoints) {
+      const hit = document.elementFromPoint(px, py);
+      if (
+        hit &&
+        !isBridgeNode(hit) &&
+        hit !== el &&
+        !el.contains(hit) &&
+        !hit.contains(el)
+      ) {
+        // Ignore tight line-height / <sup> glyph bleed when border boxes don't actually overlap
+        const hitRect = hit.getBoundingClientRect();
+        const xOver = Math.min(rect.right, hitRect.right) - Math.max(rect.left, hitRect.left);
+        const yOver = Math.min(rect.bottom, hitRect.bottom) - Math.max(rect.top, hitRect.top);
+        if (xOver <= 6 || yOver <= 6) {
+          continue;
+        }
+        const sel = shortSelector(el);
+        const occSel = shortSelector(hit);
+        const key = `${sel}=>${occSel}`;
+        if (!seenOccluded.has(key)) {
+          seenOccluded.add(key);
+          overlapIssues.push({
+            kind: "text-collision",
+            selector: sel,
+            occluderSelector: occSel,
+            detail: `Texto "${direct.slice(0, 36)}" tapado por ${describeTag(hit)}`
+          });
+        }
+        break;
+      }
+    }
+  }
+
   // 5. Real Computed WCAG Contrast + Tiny Text + Broken Hierarchy
   const textCandidates = Array.from(
     document.querySelectorAll("h1, h2, h3, h4, p, a, button, span, li, label, td, th")
@@ -983,6 +1054,125 @@ function collectDomHealth() {
     }
   });
 
+  // 7. Multi-Resolution Scale, Proportion & Short-Viewport Audit (720p / 2K / 4K)
+  const isSingleScreenHero = scrollHeight <= viewportHeight * 1.25;
+
+  if (viewportWidth >= 1920) {
+    // 7a. Under-scaled display hero H1 on large monitors (1080p+/2K/4K)
+    if (firstH1 && isVisiblyRendered(firstH1)) {
+      const h1Cs = window.getComputedStyle(firstH1);
+      const h1Rect = firstH1.getBoundingClientRect();
+      const h1Size = parseFloat(h1Cs.fontSize) || 0;
+      const h1Text = (firstH1.textContent || "").trim();
+      const isDisplayHeroHeading =
+        h1Rect.top < viewportHeight * 0.65 &&
+        h1Text.length <= 56 &&
+        (h1Size >= 48 || (h1Cs.textTransform === "uppercase" && h1Size >= 36));
+      if (isSingleScreenHero && isDisplayHeroHeading && viewportWidth >= 2200) {
+        const ratio = h1Size / viewportWidth;
+        if (ratio < 0.064) {
+          scaleIssues.push({
+            kind: "underscaled-hero",
+            selector: shortSelector(firstH1),
+            detail: `Titular hero (${Math.round(h1Size)}px) queda pequeño en pantalla grande (${viewportWidth}px, ${(ratio * 100).toFixed(1)}% del ancho); usa escala fluida con techo apto para 2K/4K`
+          });
+        }
+      }
+    }
+
+    // 7b. Tiny nav / body copy on QHD/4K screens (>= 2200px)
+    if (viewportWidth >= 2200) {
+      let tinyWideCount = 0;
+      let firstTinySel: string | undefined;
+      let firstTinyPx = 0;
+      document.querySelectorAll("nav a, header a, p, button").forEach((el) => {
+        if (isBridgeNode(el)) return;
+        const direct = hasDirectText(el);
+        if (!direct || direct.length < 3) return;
+        const cs = window.getComputedStyle(el);
+        if (!isVisiblyRendered(el, cs) || parseFloat(cs.opacity) < 0.5) return;
+        const fs = parseFloat(cs.fontSize);
+        if (Number.isFinite(fs) && fs > 0 && fs < 14) {
+          tinyWideCount++;
+          if (!firstTinySel) {
+            firstTinySel = shortSelector(el);
+            firstTinyPx = fs;
+          }
+        }
+      });
+      if (tinyWideCount >= 2 && scaleIssues.length < 6) {
+        scaleIssues.push({
+          kind: "tiny-wide-text",
+          selector: firstTinySel,
+          detail: `${tinyWideCount} textos de UI/nav quedan demasiado pequeños (${firstTinyPx.toFixed(1)}px < 14px) en resolución ${viewportWidth}×${viewportHeight}; escala tipografía con clamp()/rem fluido`
+        });
+      }
+    }
+
+    // 7c. Excessive vertical dead void in full-bleed single-screen hero on tall monitors (>= 1000px)
+    if (isSingleScreenHero && viewportHeight >= 1000 && firstH1 && isVisiblyRendered(firstH1)) {
+      const h1Rect = firstH1.getBoundingClientRect();
+      if (h1Rect.bottom > 0 && h1Rect.bottom < viewportHeight * 0.58) {
+        let nearestLowerTop = viewportHeight;
+        document
+          .querySelectorAll("section, article, aside, footer, div[class], p, button, a")
+          .forEach((el) => {
+            if (isBridgeNode(el) || el === firstH1 || el.contains(firstH1) || firstH1.contains(el)) return;
+            const cs = window.getComputedStyle(el);
+            if (!isVisiblyRendered(el, cs) || cs.pointerEvents === "none") return;
+            const r = el.getBoundingClientRect();
+            // Skip full-viewport containers
+            if (r.height > viewportHeight * 0.72 || r.width < 40 || r.height < 18) return;
+            if (r.top > h1Rect.bottom + 8 && r.top < nearestLowerTop) {
+              const hasContent = (el.textContent || "").trim().length > 2 || Boolean(el.querySelector("svg, img"));
+              if (hasContent) nearestLowerTop = r.top;
+            }
+          });
+        const gapRatio = (nearestLowerTop - h1Rect.bottom) / viewportHeight;
+        if (gapRatio > 0.37 && scaleIssues.length < 6) {
+          scaleIssues.push({
+            kind: "dead-void",
+            selector: shortSelector(firstH1),
+            detail: `Gran vacío vertical (${Math.round(gapRatio * 100)}% de la altura) entre el titular y los bloques inferiores en ${viewportWidth}×${viewportHeight}; usa proporciones fluidas basadas en vw/vh`
+          });
+        }
+      }
+    }
+
+    // 7d. Unconstrained prose stretched wall-to-wall on wide monitors
+    document.querySelectorAll("p").forEach((p) => {
+      if (isBridgeNode(p) || scaleIssues.length >= 6) return;
+      const text = (p.textContent || "").trim();
+      if (text.length < 100) return;
+      const cs = window.getComputedStyle(p);
+      if (!isVisiblyRendered(p, cs)) return;
+      const r = p.getBoundingClientRect();
+      if (r.width > 980) {
+        scaleIssues.push({
+          kind: "unconstrained-prose",
+          selector: shortSelector(p),
+          detail: `Párrafo estirado a ${Math.round(r.width)}px sin max-width (máx. recomendado ~65ch / <=960px en pantallas grandes)`
+        });
+      }
+    });
+  }
+
+  // 7e. Compact / 720p short-viewport clipping check (height <= 740px on laptop/desktop)
+  if (viewportWidth >= 1024 && viewportHeight <= 740) {
+    const heroEl = document.querySelector(".hero, main > section:first-of-type, header + section");
+    if (heroEl && !isBridgeNode(heroEl)) {
+      const hCs = window.getComputedStyle(heroEl);
+      const hRect = heroEl.getBoundingClientRect();
+      if ((hCs.overflowY === "hidden" || hCs.overflow === "hidden") && hRect.height > viewportHeight + 12) {
+        scaleIssues.push({
+          kind: "short-viewport-clip",
+          selector: shortSelector(heroEl),
+          detail: `Hero con altura rígida (${Math.round(hRect.height)}px > ${viewportHeight}px) y overflow:hidden puede recortar contenido en laptops 720p; usa min-height: 100svh`
+        });
+      }
+    }
+  }
+
   const hasViewportOverflow = overflowIssues.some((i) => i.kind === "viewport-overflow");
 
   return {
@@ -1002,13 +1192,15 @@ function collectDomHealth() {
     contrastIssues,
     typographyIssues,
     mediaIssues,
-    invisibleSections
+    invisibleSections,
+    scaleIssues
   };
 }
 
 async function captureFullPageJpegSlices(
   maxWidth = 920,
-  quality = 0.74
+  quality = 0.74,
+  maxBandsLimit = 5
 ): Promise<{
   slices: string[];
   width: number;
@@ -1035,8 +1227,8 @@ async function captureFullPageJpegSlices(
       "#0d0d10";
     const fillBg = bg === "rgba(0, 0, 0, 0)" ? "#0d0d10" : bg;
 
-    // Slice full page into legible vertical bands (max 5 bands so token cost stays low)
-    const maxBands = 5;
+    // Slice full page into legible vertical bands (bounded by maxBandsLimit so token cost stays low)
+    const maxBands = Math.max(1, Math.min(5, Math.round(maxBandsLimit || 5)));
     const bandSrcH =
       srcH <= 2100 ? srcH : Math.max(1700, Math.ceil(srcH / maxBands));
 
@@ -1105,10 +1297,28 @@ window.addEventListener("message", (event) => {
     const requestId = String(data.requestId || "");
     const maxWidth = typeof data.maxWidth === "number" ? data.maxWidth : 920;
     const quality = typeof data.quality === "number" ? data.quality : 0.74;
+    const maxBands = typeof data.maxBands === "number" ? data.maxBands : 5;
+    const captureMode: "always" | "on-issue" | "never" =
+      data.captureMode === "on-issue" || data.captureMode === "never" ? data.captureMode : "always";
     void (async () => {
       await waitForRenderStability(1500);
       const domHealth = collectDomHealth();
-      const shot = await captureFullPageJpegSlices(maxWidth, quality);
+      const isMobileVp = domHealth.viewportWidth <= 500;
+      const hasAnyIssue =
+        domHealth.hasHorizontalOverflow ||
+        domHealth.overflowIssues.length > 0 ||
+        domHealth.overlapIssues.length > 0 ||
+        domHealth.contrastIssues.length > 0 ||
+        domHealth.mediaIssues.length > 0 ||
+        domHealth.invisibleSections.length > 0 ||
+        domHealth.scaleIssues.length > 0 ||
+        domHealth.consoleErrors.length > 0 ||
+        (isMobileVp && domHealth.smallTouchTargets > 0);
+      const shouldCaptureImage =
+        captureMode === "always" || (captureMode === "on-issue" && hasAnyIssue);
+      const shot = shouldCaptureImage
+        ? await captureFullPageJpegSlices(maxWidth, quality, maxBands)
+        : null;
       window.parent.postMessage(
         {
           type: "rq:snapshot-result",

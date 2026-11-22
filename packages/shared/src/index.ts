@@ -30,6 +30,24 @@ export type DesignSkillRef = z.infer<typeof DesignSkillRefSchema>;
 export const DesignSkillOriginSchema = z.enum(["curated", "prompt", "frame", "manual"]);
 export type DesignSkillOrigin = z.infer<typeof DesignSkillOriginSchema>;
 
+export const SkillValidationCheckSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  ok: z.boolean(),
+  severity: z.enum(["blocking", "warning"]).default("blocking"),
+  detail: z.string()
+});
+export type SkillValidationCheck = z.infer<typeof SkillValidationCheckSchema>;
+
+export const SkillValidationReportSchema = z.object({
+  ok: z.boolean(),
+  mustFixBeforeFinish: z.boolean().default(false),
+  score: z.number().min(0).max(100),
+  blockingReasons: z.array(z.string()).default([]),
+  checks: z.array(SkillValidationCheckSchema).default([])
+});
+export type SkillValidationReport = z.infer<typeof SkillValidationReportSchema>;
+
 export const DesignSkillDescriptorSchema = DesignSkillRefSchema.extend({
   description: z.string().default(""),
   category: z.enum(["design", "other"]).default("design"),
@@ -39,6 +57,7 @@ export const DesignSkillDescriptorSchema = DesignSkillRefSchema.extend({
   status: z.enum(["ready", "generating"]).default("ready"),
   pinned: z.boolean().default(false),
   hidden: z.boolean().default(false),
+  validation: SkillValidationReportSchema.nullable().optional(),
   capabilities: z
     .object({
       isImpeccable: z.boolean().default(false),
@@ -104,13 +123,16 @@ export const DesignSystemValidationCheckSchema = z.object({
   id: z.string(),
   label: z.string(),
   ok: z.boolean(),
+  severity: z.enum(["blocking", "warning"]).default("blocking"),
   detail: z.string()
 });
 export type DesignSystemValidationCheck = z.infer<typeof DesignSystemValidationCheckSchema>;
 
 export const DesignSystemValidationReportSchema = z.object({
   ok: z.boolean(),
+  mustFixBeforeFinish: z.boolean().default(false),
   score: z.number(),
+  blockingReasons: z.array(z.string()).default([]),
   missingTokens: z.array(z.string()).default([]),
   checks: z.array(DesignSystemValidationCheckSchema).default([])
 });
@@ -125,6 +147,7 @@ export const DesignSystemDescriptorSchema = DesignSystemRefSchema.extend({
   specimenPrototypeId: z.string().nullable().optional(),
   referenceImages: z.array(z.string()).default([]),
   sampledPalette: SampledImagePaletteSchema.nullable().optional(),
+  validation: DesignSystemValidationReportSchema.nullable().optional(),
   preview: DesignSystemPreviewSchema.default({
     bg: "#0d0c0e",
     surface: "#171519",
@@ -272,12 +295,28 @@ export const AntiSlopReportSchema = z.object({
 });
 export type AntiSlopReport = z.infer<typeof AntiSlopReportSchema>;
 
+export const ResponsiveViewportKeySchema = z.enum(["mobile", "compact720", "wide"]);
+export type ResponsiveViewportKey = z.infer<typeof ResponsiveViewportKeySchema>;
+
+export const ResponsiveViewportSummarySchema = z.object({
+  mobileOk: z.boolean().default(true),
+  mobileIssues: z.number().int().min(0).default(0),
+  compactOk: z.boolean().default(true),
+  compactIssues: z.number().int().min(0).default(0),
+  wideOk: z.boolean().default(true),
+  wideIssues: z.number().int().min(0).default(0)
+});
+export type ResponsiveViewportSummary = z.infer<typeof ResponsiveViewportSummarySchema>;
+
 export const PrototypeAuditSummarySchema = z.object({
   score: z.number().min(0).max(100),
   p0Count: z.number().int().min(0),
   p1Count: z.number().int().min(0),
   domIssueCount: z.number().int().min(0),
   mustFix: z.boolean(),
+  stale: z.boolean().optional(),
+  blockingReasons: z.array(z.string()).default([]),
+  responsive: ResponsiveViewportSummarySchema.optional(),
   updatedAt: z.string()
 });
 export type PrototypeAuditSummary = z.infer<typeof PrototypeAuditSummarySchema>;
@@ -451,11 +490,164 @@ export const RedesignPrototypeInputSchema = z.object({
 });
 export type RedesignPrototypeInput = z.infer<typeof RedesignPrototypeInputSchema>;
 
+// ── Deterministic Task Complexity & Model Tier Routing ──
+
+export const ExecutionTierSchema = z.enum(["light", "standard", "heavy"]);
+export type ExecutionTier = z.infer<typeof ExecutionTierSchema>;
+
+export const RecommendedSubagentModelSchema = z.enum([
+  "flash_lite",
+  "flash",
+  "inherit",
+  "pro"
+]);
+export type RecommendedSubagentModel = z.infer<typeof RecommendedSubagentModelSchema>;
+
+export const ComplexityClassificationSchema = z.object({
+  tier: ExecutionTierSchema,
+  recommendedModel: RecommendedSubagentModelSchema,
+  modelLabel: z.string(),
+  skipSnapshot: z.boolean().default(false),
+  includeSkillDigest: z.boolean().default(true),
+  useMultiAgent: z.boolean().default(false),
+  reason: z.string()
+});
+export type ComplexityClassification = z.infer<typeof ComplexityClassificationSchema>;
+
+// ── Live Multi-Agent Canvas Presence & Cursors ──
+
+export const AgentCursorStatusSchema = z.enum([
+  "thinking",
+  "designing",
+  "editing",
+  "verifying",
+  "done",
+  "idle"
+]);
+export type AgentCursorStatus = z.infer<typeof AgentCursorStatusSchema>;
+
+export const AgentCursorStateSchema = z.object({
+  agentId: z.string().min(1),
+  name: z.string().min(1),
+  role: z.string().optional(),
+  status: AgentCursorStatusSchema.default("designing"),
+  activity: z.string().optional(),
+  prototypeId: z.string().nullable().optional(),
+  x: z.number(),
+  y: z.number(),
+  relX: z.number().min(0).max(1).optional(),
+  relY: z.number().min(0).max(1).optional(),
+  colorHue: z.number().min(0).max(360).default(24),
+  updatedAt: z.string()
+});
+export type AgentCursorState = z.infer<typeof AgentCursorStateSchema>;
+
+export const AgentPresenceInputSchema = z.object({
+  agentId: z.string().min(1),
+  name: z.string().min(1).optional(),
+  role: z.string().optional(),
+  status: AgentCursorStatusSchema.default("designing"),
+  activity: z.string().optional(),
+  prototypeId: z.string().nullable().optional(),
+  x: z.number().optional(),
+  y: z.number().optional(),
+  relX: z.number().min(0).max(1).optional(),
+  relY: z.number().min(0).max(1).optional(),
+  colorHue: z.number().min(0).max(360).optional()
+});
+export type AgentPresenceInput = z.infer<typeof AgentPresenceInputSchema>;
+
+// ── Interactive AI Design Clarification Sessions ──
+
+export const ClarificationTargetKindSchema = z.enum(["frame", "design-system", "skill"]);
+export type ClarificationTargetKind = z.infer<typeof ClarificationTargetKindSchema>;
+
+export const ClarificationOptionSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  hint: z.string().optional(),
+  swatch: z.string().optional()
+});
+export type ClarificationOption = z.infer<typeof ClarificationOptionSchema>;
+
+export const ClarificationQuestionSchema = z.object({
+  id: z.string().min(1),
+  question: z.string().min(1),
+  type: z.enum(["single", "multi", "text"]).default("single"),
+  options: z.array(ClarificationOptionSchema).default([]),
+  placeholder: z.string().optional(),
+  allowCustom: z.boolean().default(true),
+  required: z.boolean().default(true)
+});
+export type ClarificationQuestion = z.infer<typeof ClarificationQuestionSchema>;
+
+export const ClarificationAnswerSchema = z.object({
+  questionId: z.string().min(1),
+  question: z.string().min(1),
+  selectedOptionIds: z.array(z.string()).default([]),
+  selectedLabels: z.array(z.string()).default([]),
+  customText: z.string().optional()
+});
+export type ClarificationAnswer = z.infer<typeof ClarificationAnswerSchema>;
+
+export const ClarificationStatusSchema = z.enum([
+  "pending",
+  "answered",
+  "skipped",
+  "dismissed"
+]);
+export type ClarificationStatus = z.infer<typeof ClarificationStatusSchema>;
+
+export const ClarificationSessionSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().min(1),
+  context: z.string().optional(),
+  targetKind: ClarificationTargetKindSchema.default("frame"),
+  targetId: z.string().nullable().optional(),
+  conversationId: z.string().nullable().default(null),
+  originalPrompt: z.string().optional(),
+  workflowId: ConcreteWorkflowIdSchema.nullable().optional(),
+  designSkillId: z.string().nullable().optional(),
+  designSystemId: z.string().nullable().optional(),
+  questions: z.array(ClarificationQuestionSchema).min(1).max(6),
+  status: ClarificationStatusSchema.default("pending"),
+  answers: z.array(ClarificationAnswerSchema).default([]),
+  createdAt: z.string(),
+  updatedAt: z.string()
+});
+export type ClarificationSession = z.infer<typeof ClarificationSessionSchema>;
+
+export const CreateClarificationInputSchema = z.object({
+  title: z.string().min(1),
+  context: z.string().optional(),
+  targetKind: ClarificationTargetKindSchema.default("frame"),
+  targetId: z.string().nullable().optional(),
+  conversationId: z.string().nullable().optional(),
+  originalPrompt: z.string().optional(),
+  workflowId: ConcreteWorkflowIdSchema.nullable().optional(),
+  designSkillId: z.string().nullable().optional(),
+  designSystemId: z.string().nullable().optional(),
+  questions: z.array(ClarificationQuestionSchema).min(1).max(6)
+});
+export type CreateClarificationInput = z.infer<typeof CreateClarificationInputSchema>;
+
+export interface VirtualViewportSpec {
+  key: ResponsiveViewportKey;
+  label: string;
+  width: number;
+  height: number;
+  captureMode: "always" | "on-issue" | "never";
+  maxWidth: number;
+  maxBands: number;
+}
+
 export type WsEvent =
   | {
       type: "state:sync";
       prototypes: PrototypeMeta[];
       comments: CanvasComment[];
+      clarifications?: ClarificationSession[];
+      agents?: AgentCursorState[];
       serverConversationId: string | null;
       agentapiAvailable: boolean;
       workspaceDir: string;
@@ -466,8 +658,20 @@ export type WsEvent =
   | { type: "comment:created"; comment: CanvasComment }
   | { type: "comment:updated"; comment: CanvasComment }
   | { type: "comment:deleted"; commentId: string }
+  | { type: "clarification:created"; clarification: ClarificationSession }
+  | { type: "clarification:updated"; clarification: ClarificationSession }
+  | { type: "clarification:deleted"; clarificationId: string }
+  | { type: "agent:presence"; agent: AgentCursorState }
+  | { type: "agent:removed"; agentId: string }
   | { type: "canvas:focus"; prototypeId: string }
-  | { type: "prototype:snapshot-request"; requestId: string; prototypeId: string; maxWidth?: number; quality?: number }
+  | {
+      type: "prototype:snapshot-request";
+      requestId: string;
+      prototypeId: string;
+      maxWidth?: number;
+      quality?: number;
+      extraViewports?: VirtualViewportSpec[];
+    }
   | { type: "prototype:review-state"; prototypeId: string; reviewing: boolean; label?: string }
   | { type: "skills:updated"; timestamp: number }
   | { type: "workflows:updated"; timestamp: number }
@@ -484,7 +688,7 @@ export const DomOverflowIssueSchema = z.object({
 export type DomOverflowIssue = z.infer<typeof DomOverflowIssueSchema>;
 
 export const DomOverlapIssueSchema = z.object({
-  kind: z.enum(["blocked-cta", "header-cover", "text-collision"]),
+  kind: z.enum(["blocked-cta", "header-cover", "text-collision", "text-occluded"]),
   selector: z.string(),
   occluderSelector: z.string().optional(),
   detail: z.string()
@@ -521,6 +725,19 @@ export const DomInvisibleSectionSchema = z.object({
 });
 export type DomInvisibleSection = z.infer<typeof DomInvisibleSectionSchema>;
 
+export const DomScaleIssueSchema = z.object({
+  kind: z.enum([
+    "underscaled-hero",
+    "tiny-wide-text",
+    "dead-void",
+    "unconstrained-prose",
+    "short-viewport-clip"
+  ]),
+  selector: z.string().optional(),
+  detail: z.string()
+});
+export type DomScaleIssue = z.infer<typeof DomScaleIssueSchema>;
+
 export const DomHealthReportSchema = z.object({
   viewportWidth: z.number(),
   viewportHeight: z.number(),
@@ -538,9 +755,23 @@ export const DomHealthReportSchema = z.object({
   contrastIssues: z.array(DomContrastIssueSchema).default([]),
   typographyIssues: z.array(DomTypographyIssueSchema).default([]),
   mediaIssues: z.array(DomMediaIssueSchema).default([]),
-  invisibleSections: z.array(DomInvisibleSectionSchema).default([])
+  invisibleSections: z.array(DomInvisibleSectionSchema).default([]),
+  scaleIssues: z.array(DomScaleIssueSchema).default([])
 });
 export type DomHealthReport = z.infer<typeof DomHealthReportSchema>;
+
+export const ResponsiveViewportAuditSchema = z.object({
+  key: ResponsiveViewportKeySchema,
+  label: z.string(),
+  width: z.number(),
+  height: z.number(),
+  ok: z.boolean(),
+  blockingReasons: z.array(z.string()).default([]),
+  capturePaths: z.array(z.string()).default([]),
+  captureUrls: z.array(z.string()).default([]),
+  domHealth: DomHealthReportSchema
+});
+export type ResponsiveViewportAudit = z.infer<typeof ResponsiveViewportAuditSchema>;
 
 export const PrototypeSnapshotResultSchema = z.object({
   prototypeId: z.string(),
@@ -548,10 +779,17 @@ export const PrototypeSnapshotResultSchema = z.object({
   captureUrl: z.string(),
   capturePaths: z.array(z.string()).default([]),
   captureUrls: z.array(z.string()).default([]),
+  mobileCapturePaths: z.array(z.string()).default([]),
+  mobileCaptureUrls: z.array(z.string()).default([]),
+  compactCapturePaths: z.array(z.string()).default([]),
+  compactCaptureUrls: z.array(z.string()).default([]),
+  wideCapturePaths: z.array(z.string()).default([]),
+  wideCaptureUrls: z.array(z.string()).default([]),
   width: z.number(),
   height: z.number(),
   totalHeight: z.number().optional(),
   domHealth: DomHealthReportSchema,
+  responsiveReports: z.array(ResponsiveViewportAuditSchema).default([]),
   impeccableFindingsCount: z.number().default(0),
   impeccableFindings: z
     .array(

@@ -223,6 +223,79 @@ export function runAntiSlopAudit(
     }
   }
 
+  // 9. Humanizer Copy Audit (visible text only, excluding script/style/tags)
+  const humanizerText = bodyOnly
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<svg[\s\S]*?<\/svg>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (humanizerText.length > 40) {
+    const aiBuzzMatches = humanizerText.match(
+      /\b(revoluciona(r|ndo)?|impulsad[oa] por ia|lleva tu .{1,32} al siguiente nivel|soluci[oó]n integral|potencia tu|eleva tu|todo en uno|delve|tapestry|game[- ]changer|cutting[- ]edge|next[- ]gen|supercharge|unleash|reimagine|seamless(?:ly)?|unlock the power|en el mundo actual)\b/gi
+    );
+    if (aiBuzzMatches && aiBuzzMatches.length > 0) {
+      const unique = Array.from(new Set(aiBuzzMatches.map((m) => m.toLowerCase()))).slice(0, 4);
+      push({
+        id: "humanizer-ai-buzzwords",
+        severity: aiBuzzMatches.length >= 3 ? "P0" : "P1",
+        category: "copy",
+        name: "Copy robótico de IA detectado (Humanizer)",
+        description: `Reemplaza frases cliché de IA (${unique.join(", ")}) por lenguaje directo, concreto y específico del dominio.`,
+        snippet: unique.join(" · ")
+      });
+    }
+
+    const negParallel = humanizerText.match(
+      /\b(no es solo [^.,;!?]{3,45},?\s*(es|sino)\b|it'?s not just [^.,;!?]{3,45},?\s*(it'?s|but)\b)/i
+    );
+    if (negParallel) {
+      push({
+        id: "humanizer-negative-parallelism",
+        severity: "P1",
+        category: "copy",
+        name: "Paralelismo negativo formuláico (Humanizer)",
+        description:
+          "Evita estructuras mecánicas tipo 'No es solo X, es Y' / 'It's not just X, it's Y'; di directamente qué hace el producto.",
+        snippet: negParallel[0].slice(0, 70)
+      });
+    }
+
+    const emDashCount = (humanizerText.match(/—/g) || []).length;
+    if (emDashCount >= 6) {
+      push({
+        id: "humanizer-emdash-overuse",
+        severity: "P2",
+        category: "copy",
+        name: `Abuso de rayas largas '—' (${emDashCount} en el texto visible)`,
+        description:
+          "Reduce las rayas largas '—' en el copy de interfaz; usa puntos, comas o frases más cortas.",
+        snippet: `${emDashCount}× "—"`
+      });
+    }
+  }
+
+  // 10. Multi-resolution / Mobile Responsive readiness check on desktop frames
+  if (!isMobile && html.length > 400) {
+    const hasMediaQuery = /@media\s*\([^)]*(?:max-width|min-width|max-height)/i.test(html);
+    const hasTailwindResponsive = /\b(?:sm|md|lg|xl|2xl):[a-z0-9-]+/i.test(html);
+    const hasWideMinWidth = /min-width\s*:\s*(?:4[2-9]\d|[5-9]\d{2}|\d{4})px/i.test(html);
+    const absoluteCount = (html.match(/position\s*:\s*absolute/gi) || []).length;
+    if (!hasMediaQuery && !hasTailwindResponsive && (hasWideMinWidth || absoluteCount >= 3)) {
+      push({
+        id: "missing-responsive-rules",
+        severity: "P1",
+        category: "layout",
+        name: "Sin adaptación responsive para Mobile y distintas resoluciones",
+        description:
+          "El frame usa anchos mínimos rígidos o múltiples capas `position: absolute` sin `@media` ni clases responsive (`sm:/md:/lg:`). Añade reflow móvil (`<= 768px`) y escala fluida para 720p, 1080p, 2K y 4K."
+      });
+    }
+  }
+
   // Compute score (/100)
   const p0Count = findings.filter((f) => f.severity === "P0").length;
   const p1Count = findings.filter((f) => f.severity === "P1").length;

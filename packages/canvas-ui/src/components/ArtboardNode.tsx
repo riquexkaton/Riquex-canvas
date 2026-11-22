@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { NodeResizer, type Node, type NodeProps } from "@xyflow/react";
-import { AlertTriangle, AppWindow, Eye, Link2, Link2Off, Loader2, MoreHorizontal, Play } from "lucide-react";
+import { AlertTriangle, AppWindow, Eye, Link2, Link2Off, Loader2, MoreHorizontal, Play, ShieldCheck } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { CanvasComment, PrototypeMeta } from "@riquex/shared";
 import { useCanvasStore } from "../store/canvasStore";
@@ -251,7 +251,7 @@ export const ArtboardNode = memo(function ArtboardNode({
             <span className="inline-flex h-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--cs-primary)] px-2.5 pt-[1.5px] text-[9.5px] font-semibold leading-none text-[var(--cs-on-primary)]">
               Editando
             </span>
-          ) : prototype.workflowId || prototype.designSkill || prototype.designSystem || prototype.lastAudit?.mustFix ? (
+          ) : prototype.workflowId || prototype.designSkill || prototype.designSystem || prototype.lastAudit ? (
             <div className="flex shrink-0 items-center gap-1">
               {prototype.workflowId ? (
                 <span className="inline-flex h-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--cs-secondary-container)] px-2 pt-[1.5px] text-[9.5px] font-medium leading-none text-[var(--cs-on-secondary)]">
@@ -273,10 +273,17 @@ export const ArtboardNode = memo(function ArtboardNode({
                   <span>{prototype.designSystem.name}</span>
                 </span>
               )}
-              {prototype.lastAudit?.mustFix && (
+              {prototype.lastAudit?.mustFix ? (
                 <Tooltip
-                  label="Defectos detectados (DOM / Anti-Slop)"
-                  description={`P0: ${prototype.lastAudit.p0Count} · DOM: ${prototype.lastAudit.domIssueCount} · Score ${prototype.lastAudit.score}/100. Clic para corregir ahora.`}
+                  label="Defectos detectados (Multi-Resolución / Anti-Slop)"
+                  description={(() => {
+                    const a = prototype.lastAudit!;
+                    const r = a.responsive;
+                    const vpSummary = r
+                      ? ` · 720p ${r.compactOk ? "✓" : `${r.compactIssues} fix`} · Mobile ${r.mobileOk ? "✓" : `${r.mobileIssues} fix`} · 2K/4K ${r.wideOk ? "✓" : `${r.wideIssues} fix`}`
+                      : "";
+                    return `P0: ${a.p0Count} · DOM: ${a.domIssueCount}${vpSummary} · Score ${a.score}/100. Clic para corregir ahora.`;
+                  })()}
                   placement="top"
                 >
                   <button
@@ -285,15 +292,49 @@ export const ArtboardNode = memo(function ArtboardNode({
                       e.stopPropagation();
                       void handleVisualReview();
                     }}
-                    className="nodrag inline-flex h-[18px] shrink-0 items-center gap-1 rounded-full bg-[var(--cs-coral)]/20 px-2 pt-[1px] text-[9.5px] font-semibold leading-none text-[var(--cs-coral)] transition hover:bg-[var(--cs-coral)]/30"
+                    className="nodrag inline-flex h-[18px] shrink-0 items-center justify-center gap-1 rounded-full bg-[var(--cs-surface)] px-2 text-[9.5px] font-medium leading-none tabular-nums text-[var(--cs-ink)] transition hover:bg-[var(--cs-surface-high)]"
                   >
-                    <AlertTriangle className="h-2.5 w-2.5" />
-                    <span>
+                    <AlertTriangle className="h-2.5 w-2.5 shrink-0 text-[var(--cs-coral)]" />
+                    <span className="[text-box:trim-both_cap_alphabetic] leading-none">
                       {prototype.lastAudit.p0Count + prototype.lastAudit.domIssueCount} fix
                     </span>
                   </button>
                 </Tooltip>
-              )}
+              ) : prototype.lastAudit && !prototype.lastAudit.stale ? (
+                <Tooltip
+                  label={`Gate verificado (${prototype.lastAudit.score}/100)`}
+                  description={
+                    prototype.lastAudit.responsive
+                      ? "Desktop ✓ · 720p ✓ · Mobile ✓ · 2K/4K ✓ — 0 defectos bloqueantes en DOM vivo, WCAG, Anti-Slop y Humanizer."
+                      : "0 defectos bloqueantes en DOM vivo, WCAG, Anti-Slop y Humanizer."
+                  }
+                  placement="top"
+                >
+                  <span className="inline-flex h-[18px] shrink-0 items-center justify-center gap-1 rounded-full bg-[var(--cs-surface)] px-2 text-[9.5px] font-medium leading-none tabular-nums text-[var(--cs-ink-2)]">
+                    <ShieldCheck className="h-2.5 w-2.5 shrink-0 text-[var(--cs-primary)]" />
+                    <span className="[text-box:trim-both_cap_alphabetic] leading-none">
+                      {prototype.lastAudit.score}
+                    </span>
+                  </span>
+                </Tooltip>
+              ) : prototype.lastAudit?.stale ? (
+                <Tooltip
+                  label="Editado sin re-verificar"
+                  description="Clic para ejecutar una revisión visual y actualizar el Gate."
+                  placement="top"
+                >
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleVisualReview();
+                    }}
+                    className="nodrag inline-flex h-[18px] shrink-0 items-center gap-1 rounded-full bg-[var(--cs-surface)] px-2 pt-[1px] text-[9.5px] font-medium leading-none text-[var(--cs-ink-3)] transition hover:text-[var(--cs-ink)]"
+                  >
+                    <span>Sin verificar</span>
+                  </button>
+                </Tooltip>
+              ) : null}
             </div>
           ) : null}
         </div>
