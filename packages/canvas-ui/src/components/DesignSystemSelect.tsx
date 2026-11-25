@@ -8,7 +8,7 @@ import {
   shift,
   useFloating
 } from "@floating-ui/react";
-import { Check, ChevronDown, Loader2, Palette, Plus, Trash2 } from "lucide-react";
+import { Check, ChevronDown, Loader2, Palette, Pencil, Plus, Trash2 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useCanvasStore } from "../store/canvasStore";
 import { M3_SPRING_FAST } from "../lib/motion";
@@ -94,7 +94,7 @@ export function DesignSystemSelect({
         onClick={() => setOpen((v) => !v)}
         className={`inline-flex items-center justify-between gap-1.5 transition ${
           compact
-            ? `rounded-full px-2.5 py-1 text-[10.5px] font-medium ${
+            ? `shrink-0 rounded-full px-2.5 py-1 text-[10.5px] font-medium ${
                 selected
                   ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
                   : "bg-[var(--cs-surface)] text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
@@ -143,18 +143,18 @@ export function DesignSystemSelect({
                 animate={{ opacity: 1, scale: 1, y: 0 }}
                 exit={{ opacity: 0, scale: 0.96, y: placement.startsWith("top") ? 4 : -4 }}
                 transition={M3_SPRING_FAST}
-                className="os-squircle overflow-hidden rounded-[22px] bg-[var(--cs-shell)] p-1.5"
+                className="os-squircle overflow-hidden rounded-[22px] bg-[var(--cs-surface-high)] p-1.5"
               >
-                <div className="os-squircle flex max-h-[260px] flex-col gap-0.5 overflow-y-auto rounded-[16px] bg-[var(--cs-surface)] p-1">
+                <div className="flex max-h-[260px] flex-col gap-0.5 overflow-y-auto p-0.5">
                   {designSystems.map((ds) => {
                     const active = value === ds.id;
                     return (
                       <div
                         key={ds.id}
-                        className={`group os-squircle flex w-full items-center gap-1 rounded-[11px] pr-1.5 transition ${
+                        className={`group os-squircle flex w-full items-center gap-1 rounded-[12px] pr-1.5 transition ${
                           active
-                            ? "bg-[var(--cs-surface-high)] text-[var(--cs-primary)]"
-                            : "text-[var(--cs-ink)] hover:bg-[var(--cs-surface-high)]"
+                            ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
+                            : "text-[var(--cs-ink)] hover:bg-[var(--cs-surface-highest)]"
                         }`}
                       >
                         <button
@@ -196,6 +196,20 @@ export function DesignSystemSelect({
                         </button>
                         <button
                           type="button"
+                          title={`Editar "${ds.name}"`}
+                          aria-label={`Editar Design System ${ds.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOpen(false);
+                            onBeforeCreate?.();
+                            setDesignSystemModal({ mode: "edit", systemId: ds.id });
+                          }}
+                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--cs-ink-3)] opacity-0 transition hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)] focus:opacity-100 group-hover:opacity-100"
+                        >
+                          <Pencil className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
                           title={`Eliminar "${ds.name}"`}
                           aria-label={`Eliminar Design System ${ds.name}`}
                           onClick={(e) => {
@@ -207,7 +221,7 @@ export function DesignSystemSelect({
                               }
                             });
                           }}
-                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--cs-ink-3)] opacity-0 transition hover:bg-[var(--cs-danger)]/15 hover:text-[var(--cs-danger)] focus:opacity-100 group-hover:opacity-100"
+                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--cs-ink-3)] opacity-0 transition hover:bg-[var(--cs-coral)]/15 hover:text-[var(--cs-coral)] focus:opacity-100 group-hover:opacity-100"
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
@@ -225,10 +239,10 @@ export function DesignSystemSelect({
                       onChange(null);
                       setOpen(false);
                     }}
-                    className={`os-squircle flex w-full items-start justify-between gap-2 rounded-[11px] px-2.5 py-2 text-left transition ${
+                    className={`os-squircle flex w-full items-start justify-between gap-2 rounded-[12px] px-2.5 py-2 text-left transition ${
                       value === null
-                        ? "bg-[var(--cs-surface-high)] text-[var(--cs-primary)]"
-                        : "text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                        ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
+                        : "text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-highest)] hover:text-[var(--cs-ink)]"
                     }`}
                   >
                     <div className="min-w-0 flex-1">
@@ -244,7 +258,7 @@ export function DesignSystemSelect({
                 <button
                   type="button"
                   onClick={handleCreate}
-                  className="mt-1 flex w-full items-center justify-center gap-1.5 rounded-[12px] px-2.5 py-1.5 text-[10.5px] font-medium text-[var(--cs-ink-2)] transition hover:bg-[var(--cs-surface)] hover:text-[var(--cs-ink)]"
+                  className="mt-1 flex w-full items-center justify-center gap-1.5 rounded-[12px] px-2.5 py-1.5 text-[10.5px] font-medium text-[var(--cs-ink-2)] transition hover:bg-[var(--cs-surface-highest)] hover:text-[var(--cs-ink)]"
                 >
                   <Plus className="h-3 w-3 text-[var(--cs-primary)]" />
                   <span>Crear Design System…</span>

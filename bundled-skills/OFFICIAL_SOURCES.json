@@ -1,0 +1,69 @@
+{
+  "generatedAt": "2026-11-25T08:05:19.443Z",
+  "policy": "100% official upstream skills only (no invented or manually summarized skills)",
+  "skills": {
+    "impeccable": {
+      "repo": "pbakaus/impeccable",
+      "branch": "main",
+      "srcPath": ".claude/skills/impeccable",
+      "commitSha": "9e460a87ef338ee9d12c7beed8fedc597a5af5f7",
+      "skillMdBytes": 12768
+    },
+    "frontend-design": {
+      "repo": "anthropics/skills",
+      "branch": "main",
+      "srcPath": "skills/frontend-design",
+      "commitSha": "e4bb5d960d87126ff3b3a8af1a104b7db67560ba",
+      "skillMdBytes": 9461
+    },
+    "emil-design-eng": {
+      "repo": "emilkowalski/skills",
+      "branch": "main",
+      "srcPath": "skills/emil-design-eng",
+      "commitSha": "64eb3deb9a5fbfa041faf783e0bc3fd635872e9c",
+      "skillMdBytes": 28941
+    },
+    "animate": {
+      "repo": "emilkowalski/skills",
+      "branch": "main",
+      "srcPath": "skills/animate",
+      "commitSha": "64eb3deb9a5fbfa041faf783e0bc3fd635872e9c",
+      "skillMdBytes": 12331
+    },
+    "mobile-native": {
+      "repo": "emilkowalski/skills",
+      "branch": "main",
+      "srcPath": "skills/mobile-native",
+      "commitSha": "64eb3deb9a5fbfa041faf783e0bc3fd635872e9c",
+      "skillMdBytes": 17218
+    },
+    "gestures": {
+      "repo": "emilkowalski/skills",
+      "branch": "main",
+      "srcPath": "skills/gestures",
+      "commitSha": "64eb3deb9a5fbfa041faf783e0bc3fd635872e9c",
+      "skillMdBytes": 8935
+    },
+    "choreograph": {
+      "repo": "emilkowalski/skills",
+      "branch": "main",
+      "srcPath": "skills/choreograph",
+      "commitSha": "64eb3deb9a5fbfa041faf783e0bc3fd635872e9c",
+      "skillMdBytes": 15836
+    },
+    "baseline-ui": {
+      "repo": "ibelick/ui-skills",
+      "branch": "main",
+      "srcPath": "skills/baseline-ui",
+      "commitSha": "15e16e66d7b25c34d84bdfec40bbe11143ce0854",
+      "skillMdBytes": 3504
+    },
+    "web-design-guidelines": {
+      "repo": "vercel-labs/agent-skills",
+      "branch": "main",
+      "srcPath": "skills/web-design-guidelines",
+      "commitSha": "5a37a6329fbad3666c3207392a6a7c0110e92efb",
+      "skillMdBytes": 2128
+    }
+  }
+}

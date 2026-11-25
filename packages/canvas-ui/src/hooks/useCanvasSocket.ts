@@ -1,13 +1,13 @@
 import { useEffect } from "react";
 import type {
+  DesignReferenceEntry,
   DesignSystemsResponse,
   DomSnapshot,
   SkillsResponse,
   VirtualViewportSpec,
-  WorkflowsResponse,
   WsEvent
 } from "@riquex/shared";
-import { useCanvasStore } from "../store/canvasStore";
+import { readHostConversationId, useCanvasStore } from "../store/canvasStore";
 import { apiFetch, apiUrl } from "../lib/api";
 
 interface RawSnapshotPayload {
@@ -172,7 +172,7 @@ function captureVirtualViewport(
     const onBridgeReady = (evt: MessageEvent) => {
       if (evt.source !== iframe.contentWindow) return;
       if (evt.data && evt.data.type === "rq:bridge-ready") {
-        window.setTimeout(sendCapture, 120);
+        window.requestAnimationFrame(() => window.setTimeout(sendCapture, 40));
       }
     };
 
@@ -189,13 +189,13 @@ function captureVirtualViewport(
     });
 
     window.addEventListener("message", onBridgeReady);
-    const hardTimer = window.setTimeout(() => finish(null), 8500);
-    const fallbackSendTimer = window.setTimeout(sendCapture, 2200);
+    const hardTimer = window.setTimeout(() => finish(null), 7000);
+    const fallbackSendTimer = window.setTimeout(sendCapture, 1400);
 
     iframe.addEventListener(
       "load",
       () => {
-        window.setTimeout(sendCapture, 260);
+        window.requestAnimationFrame(() => window.setTimeout(sendCapture, 110));
       },
       { once: true }
     );
@@ -216,12 +216,15 @@ export function refreshSkillsFromServer() {
     .catch(() => {});
 }
 
-export function refreshWorkflowsFromServer() {
-  void apiFetch("api/workflows")
+export function refreshReferencesFromServer() {
+  void apiFetch("api/references")
     .then((r) => (r.ok ? r.json() : null))
-    .then((data: WorkflowsResponse | null) => {
-      if (data && Array.isArray(data.workflows)) {
-        useCanvasStore.getState().setWorkflowsState(data);
+    .then((data: { references?: DesignReferenceEntry[]; useCuratedReferences?: boolean } | null) => {
+      if (data && Array.isArray(data.references)) {
+        useCanvasStore.getState().setReferences(data.references);
+        if (typeof data.useCuratedReferences === "boolean") {
+          useCanvasStore.getState().setUseCuratedReferences(data.useCuratedReferences);
+        }
       }
     })
     .catch(() => {});
@@ -290,53 +293,147 @@ function applyRealtimeEvent(event: WsEvent) {
       if (document.visibilityState !== "visible" || window.innerWidth < 80 || window.innerHeight < 80) {
         break;
       }
-      const iframe =
+      const maxWidth = event.maxWidth ?? 1024;
+      const quality = event.quality ?? 0.78;
+      const extraViewports = Array.isArray(event.extraViewports) ? event.extraViewports : [];
+
+      const findMountedIframe = () =>
         document.querySelector<HTMLIFrameElement>(
           `iframe[data-player-prototype-id="${event.prototypeId}"]`
         ) ||
         document.querySelector<HTMLIFrameElement>(
           `iframe[data-prototype-id="${event.prototypeId}"]`
         );
-      const rect = iframe?.getBoundingClientRect();
-      if (iframe?.contentWindow && rect && rect.width >= 60 && rect.height >= 60) {
-        const maxWidth = event.maxWidth ?? 1024;
-        const quality = event.quality ?? 0.78;
-        const extraViewports = Array.isArray(event.extraViewports) ? event.extraViewports : [];
-        void (async () => {
-          const [primary, ...virtualResults] = await Promise.all([
-            captureExistingIframe(iframe, event.requestId, maxWidth, quality),
-            ...extraViewports.map((spec) =>
-              captureVirtualViewport(event.prototypeId, event.requestId, spec, Math.min(quality, 0.74))
-            )
-          ]);
-          const responsiveCaptures = virtualResults.filter(
-            (r): r is NonNullable<typeof r> => r !== null
-          );
-          void apiFetch(`api/snapshots/${encodeURIComponent(event.requestId)}`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              prototypeId: primary?.prototypeId || event.prototypeId,
-              dataUrl: primary?.dataUrl ?? null,
-              slices: primary?.slices,
-              width: primary?.width,
-              height: primary?.height,
-              totalHeight: primary?.totalHeight,
-              domHealth: primary?.domHealth,
-              responsiveCaptures
-            })
+
+      const waitForIframe = async (timeoutMs: number): Promise<HTMLIFrameElement | null> => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          const el = findMountedIframe();
+          const r = el?.getBoundingClientRect();
+          if (el?.contentWindow && r && r.width >= 60 && r.height >= 60) {
+            return el;
+          }
+          await new Promise((res) => window.setTimeout(res, 150));
+        }
+        return null;
+      };
+
+      const captureVirtualPrimary = (width: number, height: number): Promise<RawSnapshotPayload | null> =>
+        new Promise((resolve) => {
+          const virtualReqId = `${event.requestId}__vp_primary`;
+          let finished = false;
+          let captureSent = false;
+          const vFrame = document.createElement("iframe");
+          vFrame.setAttribute("aria-hidden", "true");
+          vFrame.setAttribute("tabindex", "-1");
+          vFrame.setAttribute("data-virtual-viewport", "primary");
+          vFrame.sandbox.add("allow-scripts", "allow-same-origin", "allow-forms", "allow-modals", "allow-popups");
+          Object.assign(vFrame.style, {
+            position: "fixed",
+            top: "0px",
+            left: "0px",
+            width: `${width}px`,
+            height: `${height}px`,
+            minWidth: `${width}px`,
+            minHeight: `${height}px`,
+            maxWidth: "none",
+            maxHeight: "none",
+            border: "0",
+            opacity: "0.001",
+            pointerEvents: "none",
+            zIndex: "-1"
           });
-        })();
-      } else {
+
+          const finish = (payload: RawSnapshotPayload | null) => {
+            if (finished) return;
+            finished = true;
+            window.clearTimeout(hardTimer);
+            window.clearTimeout(fallbackTimer);
+            pendingSnapshotCallbacks.delete(virtualReqId);
+            window.removeEventListener("message", onBridgeReady);
+            try {
+              vFrame.remove();
+            } catch {
+              // ignore
+            }
+            resolve(payload);
+          };
+
+          const sendCapture = () => {
+            if (captureSent || finished) return;
+            captureSent = true;
+            vFrame.contentWindow?.postMessage(
+              {
+                type: "rq:capture-snapshot",
+                requestId: virtualReqId,
+                maxWidth,
+                quality,
+                captureMode: "always"
+              },
+              "*"
+            );
+          };
+
+          const onBridgeReady = (evt: MessageEvent) => {
+            if (evt.source !== vFrame.contentWindow) return;
+            if (evt.data && evt.data.type === "rq:bridge-ready") {
+              window.setTimeout(sendCapture, 140);
+            }
+          };
+
+          pendingSnapshotCallbacks.set(virtualReqId, (payload) => finish(payload));
+          window.addEventListener("message", onBridgeReady);
+          const hardTimer = window.setTimeout(() => finish(null), 9500);
+          const fallbackTimer = window.setTimeout(sendCapture, 2200);
+          vFrame.addEventListener("load", () => window.setTimeout(sendCapture, 280), { once: true });
+          vFrame.src = apiUrl(`preview/${encodeURIComponent(event.prototypeId)}/?v=${Date.now()}&rvp=primary`);
+          document.body.appendChild(vFrame);
+        });
+
+      void (async () => {
+        const protoMeta = useCanvasStore
+          .getState()
+          .prototypes.find((p) => p.id === event.prototypeId);
+        const primaryWidth = event.width ?? protoMeta?.width ?? 1200;
+        const primaryHeight = event.height ?? protoMeta?.height ?? 780;
+
+        // Wait briefly for newly created artboard iframe to mount; otherwise fall back to virtual capture
+        const iframe = await waitForIframe(1200);
+        const [primary, ...virtualResults] = await Promise.all([
+          iframe
+            ? captureExistingIframe(iframe, event.requestId, maxWidth, quality)
+            : captureVirtualPrimary(primaryWidth, primaryHeight),
+          ...extraViewports.map((spec) =>
+            captureVirtualViewport(event.prototypeId, event.requestId, spec, Math.min(quality, 0.74))
+          )
+        ]);
+
+        const responsiveCaptures = virtualResults.filter(
+          (r): r is NonNullable<typeof r> => r !== null
+        );
+        const hasRealCapture =
+          Boolean(primary?.slices && primary.slices.length > 0) ||
+          Boolean(primary?.dataUrl) ||
+          Boolean(primary?.domHealth) ||
+          responsiveCaptures.length > 0;
+
+        if (!hasRealCapture) return;
+
         void apiFetch(`api/snapshots/${encodeURIComponent(event.requestId)}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            prototypeId: event.prototypeId,
-            dataUrl: null
+            prototypeId: primary?.prototypeId || event.prototypeId,
+            dataUrl: primary?.dataUrl ?? null,
+            slices: primary?.slices,
+            width: primary?.width ?? primaryWidth,
+            height: primary?.height ?? primaryHeight,
+            totalHeight: primary?.totalHeight,
+            domHealth: primary?.domHealth,
+            responsiveCaptures
           })
         });
-      }
+      })();
       break;
     }
     case "prototype:review-state":
@@ -344,10 +441,9 @@ function applyRealtimeEvent(event: WsEvent) {
       break;
     case "skills:updated":
       refreshSkillsFromServer();
-      refreshWorkflowsFromServer();
       break;
-    case "workflows:updated":
-      refreshWorkflowsFromServer();
+    case "references:updated":
+      refreshReferencesFromServer();
       break;
     case "design-systems:updated":
       refreshDesignSystemsFromServer();
@@ -384,10 +480,21 @@ export function useCanvasSocket() {
         .catch(() => {});
     };
 
+    const syncHostConversation = () => {
+      const hostConv = readHostConversationId();
+      if (hostConv && useCanvasStore.getState().activeConversationId !== hostConv) {
+        useCanvasStore.getState().setActiveConversationId(hostConv);
+      }
+    };
+
+    // Sync active conversation from host URL / window.sidecar (handles async preload.js injection)
+    syncHostConversation();
+    const hostSyncTimer = window.setTimeout(syncHostConversation, 250);
+
     // Immediate initial load over HTTP
     hydrateHttp();
     refreshSkillsFromServer();
-    refreshWorkflowsFromServer();
+    refreshReferencesFromServer();
     refreshDesignSystemsFromServer();
 
     // Realtime Server-Sent Events (works over plugin://, https://, and http://)
@@ -557,6 +664,7 @@ export function useCanvasSocket() {
 
     return () => {
       disposed = true;
+      clearTimeout(hostSyncTimer);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (pollTimer) clearInterval(pollTimer);
       es?.close();

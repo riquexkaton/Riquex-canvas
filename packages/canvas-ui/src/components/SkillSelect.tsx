@@ -42,10 +42,10 @@ export function SkillSelect({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  const { designSkills, setTopDrawerTab, setSkillModal } = useCanvasStore(
+  const { designSkills, setSettingsOpen, setSkillModal } = useCanvasStore(
     useShallow((s) => ({
       designSkills: s.designSkills,
-      setTopDrawerTab: s.setTopDrawerTab,
+      setSettingsOpen: s.setSettingsOpen,
       setSkillModal: s.setSkillModal
     }))
   );
@@ -94,7 +94,7 @@ export function SkillSelect({
     if (onOpenManage) {
       onOpenManage();
     } else {
-      setTopDrawerTab("canvas");
+      setSettingsOpen(true, "skills");
     }
   };
 
@@ -109,7 +109,7 @@ export function SkillSelect({
         onClick={() => setOpen((v) => !v)}
         className={`inline-flex items-center justify-between gap-1.5 transition ${
           compact
-            ? `rounded-full px-2.5 py-1 text-[10.5px] font-medium ${
+            ? `shrink-0 rounded-full px-2.5 py-1 text-[10.5px] font-medium ${
                 selectedSkill
                   ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
                   : "bg-[var(--cs-surface)] text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
@@ -151,18 +151,18 @@ export function SkillSelect({
                 animate={{ opacity: 1, scale: 1, y: 0 }}
                 exit={{ opacity: 0, scale: 0.96, y: placement.startsWith("top") ? 4 : -4 }}
                 transition={M3_SPRING_FAST}
-                className="os-squircle overflow-hidden rounded-[22px] bg-[var(--cs-shell)] p-1.5 shadow-[0_14px_36px_rgba(0,0,0,0.45)]"
+                className="os-squircle overflow-hidden rounded-[22px] bg-[var(--cs-surface-high)] p-1.5"
               >
-                <div className="os-squircle flex max-h-[260px] flex-col gap-0.5 overflow-y-auto rounded-[16px] bg-[var(--cs-surface)] p-1">
+                <div className="flex max-h-[260px] flex-col gap-0.5 overflow-y-auto p-0.5">
                   {visibleSkills.map((skill) => {
                     const active = value === skill.id;
                     return (
                       <div
                         key={skill.id}
-                        className={`group os-squircle flex w-full items-center gap-1 rounded-[11px] pr-1.5 transition ${
+                        className={`group os-squircle flex w-full items-center gap-1 rounded-[12px] pr-1.5 transition ${
                           active
                             ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
-                            : "text-[var(--cs-ink)] hover:bg-[var(--cs-surface-high)]"
+                            : "text-[var(--cs-ink)] hover:bg-[var(--cs-surface-highest)]"
                         }`}
                       >
                         <button
@@ -213,7 +213,7 @@ export function SkillSelect({
                                 }
                               });
                             }}
-                            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--cs-ink-3)] opacity-0 transition hover:bg-[var(--cs-danger)]/15 hover:text-[var(--cs-danger)] focus:opacity-100 group-hover:opacity-100"
+                            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--cs-ink-3)] opacity-0 transition hover:bg-[var(--cs-coral)]/15 hover:text-[var(--cs-coral)] focus:opacity-100 group-hover:opacity-100"
                           >
                             <Trash2 className="h-3 w-3" />
                           </button>
@@ -230,10 +230,10 @@ export function SkillSelect({
                       onChange(null);
                       setOpen(false);
                     }}
-                    className={`os-squircle flex w-full items-start justify-between gap-2 rounded-[11px] px-2.5 py-2 text-left transition ${
+                    className={`os-squircle flex w-full items-start justify-between gap-2 rounded-[12px] px-2.5 py-2 text-left transition ${
                       value === null
                         ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
-                        : "text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                        : "text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-highest)] hover:text-[var(--cs-ink)]"
                     }`}
                   >
                     <div className="min-w-0 flex-1">
@@ -253,7 +253,7 @@ export function SkillSelect({
                       setOpen(false);
                       setSkillModal({ mode: "create", origin: "prompt" });
                     }}
-                    className="flex items-center justify-center gap-1 rounded-[12px] px-2 py-1.5 text-[10.5px] font-medium text-[var(--cs-primary)] transition hover:bg-[var(--cs-surface)]"
+                    className="flex items-center justify-center gap-1 rounded-[12px] px-2 py-1.5 text-[10.5px] font-medium text-[var(--cs-primary)] transition hover:bg-[var(--cs-surface-highest)]"
                   >
                     <Plus className="h-3 w-3" />
                     <span>Nueva skill</span>
@@ -261,7 +261,7 @@ export function SkillSelect({
                   <button
                     type="button"
                     onClick={handleManage}
-                    className="flex items-center justify-center gap-1 rounded-[12px] px-2 py-1.5 text-[10.5px] font-medium text-[var(--cs-ink-2)] transition hover:bg-[var(--cs-surface)] hover:text-[var(--cs-ink)]"
+                    className="flex items-center justify-center gap-1 rounded-[12px] px-2 py-1.5 text-[10.5px] font-medium text-[var(--cs-ink-2)] transition hover:bg-[var(--cs-surface-highest)] hover:text-[var(--cs-ink)]"
                   >
                     <SlidersHorizontal className="h-3 w-3" />
                     <span>Gestionar</span>

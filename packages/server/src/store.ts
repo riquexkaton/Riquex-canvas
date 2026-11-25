@@ -127,6 +127,28 @@ export function buildSkeletonHtml(
       .morph-shape {
         fill: var(--cs-primary);
       }
+
+      .stage-meta {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 6px;
+        text-align: center;
+        max-width: 340px;
+      }
+
+      .stage-title {
+        font-size: 14px;
+        font-weight: 600;
+        letter-spacing: -0.015em;
+        color: var(--cs-ink);
+      }
+
+      .stage-subtitle {
+        font-size: 12px;
+        line-height: 1.45;
+        color: var(--cs-ink-2);
+      }
     </style>
   </head>
   <body>
@@ -146,11 +168,21 @@ export function buildSkeletonHtml(
           </path>
         </svg>
       </div>
+      <div class="stage-meta">
+        <p class="stage-title">${escapeHtml(title)}</p>
+        <p class="stage-subtitle" id="rq-loader-subtitle">${escapeHtml(opts?.subtitle || "Generando diseño…")}</p>
+      </div>
     </main>
     <script>
       window.addEventListener("message", function (ev) {
         var d = ev.data;
-        if (!d || typeof d !== "object" || d.type !== "rq:set-theme") return;
+        if (!d || typeof d !== "object") return;
+        if (d.type === "rq:set-stage" && typeof d.label === "string") {
+          var sub = document.getElementById("rq-loader-subtitle");
+          if (sub) sub.textContent = d.label;
+          return;
+        }
+        if (d.type !== "rq:set-theme") return;
         var root = document.documentElement;
         if (typeof d.hue === "number") {
           root.style.setProperty("--cs-hue", String(((Math.round(d.hue) % 360) + 360) % 360));
@@ -251,7 +283,6 @@ export class CanvasStore {
       const parsed = PrototypeMetaSchema.parse(JSON.parse(raw));
       return parsed;
     } catch {
-      // Auto-discover prototype folders that only have an index.html
       try {
         await fs.access(path.join(dir, "index.html"));
         const now = new Date().toISOString();
@@ -264,6 +295,7 @@ export class CanvasStore {
           height: 780,
           viewport: "desktop",
           linkedConversationId: null,
+          generationStatus: "ready",
           createdAt: now,
           updatedAt: now
         };
@@ -307,10 +339,11 @@ export class CanvasStore {
       height,
       viewport: input.viewport,
       linkedConversationId: input.linkedConversationId ?? null,
-      workflowId: input.workflowId ?? null,
       designSkill: input.designSkill ?? null,
       designSystem: input.designSystem ?? null,
       lastAudit: null,
+      generationStatus: input.generationStatus ?? "ready",
+      generationLabel: input.generationLabel,
       createdAt: now,
       updatedAt: now
     };
@@ -322,7 +355,10 @@ export class CanvasStore {
       this.prototypeHtmlPath(id),
       input.html?.trim()
         ? input.html
-        : buildSkeletonHtml(meta.title, { viewport: meta.viewport }),
+        : buildSkeletonHtml(meta.title, {
+            viewport: meta.viewport,
+            subtitle: input.generationLabel
+          }),
       "utf-8"
     );
     return meta;
@@ -341,10 +377,11 @@ export class CanvasStore {
         | "height"
         | "viewport"
         | "linkedConversationId"
-        | "workflowId"
         | "designSkill"
         | "designSystem"
         | "lastAudit"
+        | "generationStatus"
+        | "generationLabel"
       >
     >
   ): Promise<PrototypeMeta | null> {
@@ -357,6 +394,64 @@ export class CanvasStore {
     };
     await fs.writeFile(this.prototypeMetaPath(id), JSON.stringify(updated, null, 2) + "\n", "utf-8");
     return updated;
+  }
+
+  async updatePrototypeHtml(
+    id: string,
+    html: string,
+    metaPatch?: Partial<
+      Pick<
+        PrototypeMeta,
+        | "title"
+        | "description"
+        | "viewport"
+        | "width"
+        | "height"
+        | "linkedConversationId"
+        | "designSkill"
+        | "designSystem"
+        | "generationStatus"
+        | "generationLabel"
+      >
+    >
+  ): Promise<PrototypeMeta | null> {
+    const current = await this.getPrototype(id);
+    if (!current) return null;
+    await fs.writeFile(this.prototypeHtmlPath(id), html, "utf-8");
+    const nextAudit = current.lastAudit ? { ...current.lastAudit, stale: true } : current.lastAudit;
+    const nextGenerationStatus = metaPatch?.generationStatus ?? "ready";
+    const nextGenerationLabel =
+      nextGenerationStatus === "ready" ? undefined : metaPatch?.generationLabel;
+    return this.updatePrototype(id, {
+      ...(metaPatch ?? {}),
+      generationStatus: nextGenerationStatus,
+      generationLabel: nextGenerationLabel,
+      lastAudit: nextAudit
+    });
+  }
+
+  async savePrototypeAsset(
+    id: string,
+    fileName: string,
+    data: Buffer
+  ): Promise<{ relativeUrl: string; absolutePath: string } | null> {
+    const proto = await this.getPrototype(id);
+    if (!proto) return null;
+    const cleanBase = path
+      .basename(fileName)
+      .replace(/[^a-zA-Z0-9._-]/g, "-")
+      .replace(/^-+/, "");
+    if (!cleanBase || cleanBase === "." || cleanBase === "..") {
+      throw new Error("Nombre de archivo inválido para el asset.");
+    }
+    const assetsDir = path.join(this.prototypeDir(id), "assets");
+    await fs.mkdir(assetsDir, { recursive: true });
+    const absPath = path.join(assetsDir, cleanBase);
+    await fs.writeFile(absPath, data);
+    return {
+      relativeUrl: `./assets/${cleanBase}`,
+      absolutePath: absPath.replace(/\\/g, "/")
+    };
   }
 
   async duplicatePrototype(
@@ -387,7 +482,6 @@ export class CanvasStore {
           ? overrides.designSystem
           : source.designSystem ?? null
     });
-    // Preserve local assets (e.g. ./assets/*) so redesigned/duplicated frames never have broken images
     const srcAssets = path.join(this.prototypeDir(sourceId), "assets");
     const dstAssets = path.join(this.prototypeDir(created.id), "assets");
     try {
@@ -442,13 +536,11 @@ export class CanvasStore {
     const id = `cmt_${crypto.randomBytes(5).toString("hex")}`;
     const now = new Date().toISOString();
 
-    // Resolve strict linked conversation from the prototype itself
     let linkedConversationId: string | null = null;
     if (input.prototypeId) {
       const proto = await this.getPrototype(input.prototypeId);
       linkedConversationId = proto?.linkedConversationId ?? null;
     } else if (input.activeConversationId) {
-      // For free canvas comments, only link if the active conversation actually has at least one linked prototype!
       const prototypes = await this.listPrototypes();
       const hasLinkedArtifact = prototypes.some(
         (p) => p.linkedConversationId === input.activeConversationId
@@ -590,7 +682,6 @@ export class CanvasStore {
       targetId: input.targetId ?? null,
       conversationId: input.conversationId ?? null,
       originalPrompt: input.originalPrompt,
-      workflowId: input.workflowId ?? null,
       designSkillId: input.designSkillId ?? null,
       designSystemId: input.designSystemId ?? null,
       questions: input.questions,

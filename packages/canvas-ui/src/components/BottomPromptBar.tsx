@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowUp, ImagePlus, Link2, MessageSquareText, Wand2, X } from "lucide-react";
+import { ArrowUp, Bookmark, ImagePlus, Link2, MessageSquareText, Wand2, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
-import { IMPECCABLE_COMMANDS, type ImpeccableCommand, type WorkflowClassification } from "@riquex/shared";
+import { IMPECCABLE_COMMANDS, type ImpeccableCommand } from "@riquex/shared";
 import { useCanvasStore } from "../store/canvasStore";
 import { apiFetch } from "../lib/api";
 import { ConcaveCorner } from "./ConcaveCorner";
-import { WorkflowSelect } from "./WorkflowSelect";
+import { SkillSelect } from "./SkillSelect";
 import { DesignSystemSelect } from "./DesignSystemSelect";
 import { Tooltip } from "./Tooltip";
 
@@ -44,7 +44,6 @@ export function BottomPromptBar() {
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [sending, setSending] = useState(false);
-  const [autoPreview, setAutoPreview] = useState<WorkflowClassification | null>(null);
   const [collapsedWidth, setCollapsedWidth] = useState(218);
   const [expandedHeight, setExpandedHeight] = useState(118);
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
@@ -60,16 +59,19 @@ export function BottomPromptBar() {
     prototypes,
     selectedPrototypeIds,
     activeConversationId,
+    agentapiAvailable,
     activeSkillId,
-    activeWorkflowId,
-    useMobbinPatterns,
+    useCuratedReferences,
+    references,
+    pinnedReferenceIds,
     activeDesignSystemId,
+    setActiveConversationId,
     setActiveSkillId,
-    setActiveWorkflowId,
-    setUseMobbinPatterns,
     setActiveDesignSystemId,
+    togglePinnedReference,
+    clearPinnedReferences,
     setLauncherOpen,
-    setTopDrawerTab,
+    setSettingsOpen,
     showToast
   } = useCanvasStore(
     useShallow((s) => ({
@@ -77,16 +79,19 @@ export function BottomPromptBar() {
       prototypes: s.prototypes,
       selectedPrototypeIds: s.selectedPrototypeIds,
       activeConversationId: s.activeConversationId,
+      agentapiAvailable: s.agentapiAvailable,
       activeSkillId: s.activeSkillId,
-      activeWorkflowId: s.activeWorkflowId,
-      useMobbinPatterns: s.useMobbinPatterns,
+      useCuratedReferences: s.useCuratedReferences,
+      references: s.references,
+      pinnedReferenceIds: s.pinnedReferenceIds,
       activeDesignSystemId: s.activeDesignSystemId,
+      setActiveConversationId: s.setActiveConversationId,
       setActiveSkillId: s.setActiveSkillId,
-      setActiveWorkflowId: s.setActiveWorkflowId,
-      setUseMobbinPatterns: s.setUseMobbinPatterns,
       setActiveDesignSystemId: s.setActiveDesignSystemId,
+      togglePinnedReference: s.togglePinnedReference,
+      clearPinnedReferences: s.clearPinnedReferences,
       setLauncherOpen: s.setLauncherOpen,
-      setTopDrawerTab: s.setTopDrawerTab,
+      setSettingsOpen: s.setSettingsOpen,
       showToast: s.showToast
     }))
   );
@@ -100,7 +105,7 @@ export function BottomPromptBar() {
       : null) ??
     linkedPrototypes[0] ??
     null;
-  const isPromptReady = Boolean(activeConversationId);
+  const isPromptReady = Boolean(activeConversationId || agentapiAvailable);
   const isImpeccableReady = linkedPrototypes.length > 0;
 
   // Detect `/command` Impeccable autocomplete mode
@@ -120,40 +125,6 @@ export function BottomPromptBar() {
     ).slice(0, 5);
   }, [isSlashMode, slashToken]);
 
-  // Live Auto workflow classification preview as the user types
-  useEffect(() => {
-    if (!launcherOpen || activeWorkflowId !== "auto" || isSlashMode) {
-      setAutoPreview(null);
-      return;
-    }
-    const trimmed = text.trim();
-    if (trimmed.length < 6) {
-      setAutoPreview(null);
-      return;
-    }
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      void apiFetch("api/workflows/preview", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          prompt: trimmed,
-          viewport: activeProto?.viewport
-        })
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data: WorkflowClassification | null) => {
-          if (!cancelled) setAutoPreview(data);
-        })
-        .catch(() => {});
-    }, 220);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [launcherOpen, activeWorkflowId, isSlashMode, text, activeProto?.viewport]);
-
-  // Close when clicking outside
   useEffect(() => {
     if (!launcherOpen) return;
     const onDown = (e: MouseEvent) => {
@@ -167,7 +138,6 @@ export function BottomPromptBar() {
     return () => window.removeEventListener("mousedown", onDown);
   }, [launcherOpen, setLauncherOpen]);
 
-  // Focus textarea when opening
   useEffect(() => {
     if (!launcherOpen) return;
     const timer = window.setTimeout(() => {
@@ -176,7 +146,6 @@ export function BottomPromptBar() {
     return () => clearTimeout(timer);
   }, [launcherOpen]);
 
-  // Auto-grow textarea smoothly
   useLayoutEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
@@ -184,7 +153,6 @@ export function BottomPromptBar() {
     el.style.height = `${Math.min(260, Math.max(64, el.scrollHeight))}px`;
   }, [text, launcherOpen]);
 
-  // Measure collapsed pill width
   useLayoutEffect(() => {
     const el = collapsedMeasureRef.current;
     if (!el) return;
@@ -198,7 +166,6 @@ export function BottomPromptBar() {
     return () => ro.disconnect();
   }, [text]);
 
-  // Measure expanded composer height live so height liquid-morphs as you type
   useEffect(() => {
     if (!launcherOpen) return;
     const el = expandedMeasureRef.current;
@@ -211,7 +178,7 @@ export function BottomPromptBar() {
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [launcherOpen, text, attachments.length, linkedPrototypes.length, matchingCommands.length]);
+  }, [launcherOpen, text, attachments.length, linkedPrototypes.length, matchingCommands.length, pinnedReferenceIds.length]);
 
   const addImageFiles = async (files: FileList | File[]) => {
     const list = Array.from(files).filter((f) => f.type.startsWith("image/"));
@@ -265,6 +232,10 @@ export function BottomPromptBar() {
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.dispatched) {
+        if (data.prototype && typeof data.prototype.id === "string") {
+          useCanvasStore.getState().upsertPrototype(data.prototype);
+          useCanvasStore.getState().requestFocusPrototype(data.prototype.id);
+        }
         setText("");
         setLauncherOpen(false);
         showToast(`Impeccable /${command} enviado a Antigravity`, "success");
@@ -299,9 +270,9 @@ export function BottomPromptBar() {
         body: JSON.stringify({
           conversationId: activeConversationId,
           prompt: trimmed,
-          workflowId: activeWorkflowId,
-          useMobbinPatterns,
-          skillId: activeWorkflowId ? null : activeSkillId,
+          useCuratedReferences,
+          pinnedReferenceIds,
+          skillId: activeSkillId,
           designSystemId: activeDesignSystemId,
           selectedPrototypeId: activeProto?.id ?? null,
           images: attachments.map((a) => ({ name: a.name, dataUrl: a.dataUrl }))
@@ -309,14 +280,31 @@ export function BottomPromptBar() {
       });
       const data = await res.json();
       if (res.ok && data.dispatched) {
+        if (typeof data.conversationId === "string" && data.conversationId.trim()) {
+          const nextConvId = data.conversationId.trim();
+          if (nextConvId !== activeConversationId) {
+            setActiveConversationId(nextConvId);
+            const sidecarUi = (
+              window as unknown as {
+                sidecar?: { ui?: { toggleConversation?: (id: string) => void } };
+              }
+            ).sidecar?.ui;
+            sidecarUi?.toggleConversation?.(nextConvId);
+          }
+        }
+        if (data.prototype && typeof data.prototype.id === "string") {
+          useCanvasStore.getState().upsertPrototype(data.prototype);
+          useCanvasStore.getState().requestFocusPrototype(data.prototype.id);
+        }
         setText("");
         setAttachments([]);
+        clearPinnedReferences();
         setLauncherOpen(false);
         showToast(
-          attachments.length > 0
-            ? `Instrucción con ${attachments.length} ${attachments.length === 1 ? "imagen" : "imágenes"} enviada`
-            : data.workflow?.shortLabel
-              ? `Flujo "${data.workflow.shortLabel}" enviado a Antigravity`
+          data.startedNewConversation
+            ? "Nueva conversación iniciada en Antigravity"
+            : attachments.length > 0
+              ? `Instrucción con ${attachments.length} ${attachments.length === 1 ? "imagen" : "imágenes"} enviada`
               : "Instrucción enviada a Antigravity",
           "success"
         );
@@ -342,12 +330,11 @@ export function BottomPromptBar() {
         borderTopRightRadius: { type: "spring" as const, stiffness: 380, damping: 32 }
       };
 
-  const targetWidth = Math.min(EXPANDED_WIDTH, Math.max(300, viewportWidth - 108));
+  const targetWidth = Math.min(EXPANDED_WIDTH, Math.max(320, viewportWidth - 108));
   const collapsedPreview = text.trim() ? text.trim() : "Escribir a Antigravity…";
 
   return (
     <div className="pointer-events-none absolute bottom-0 left-0 right-0 z-30 flex justify-center">
-      {/* Hidden intrinsic width measurer for the collapsed pill */}
       <div
         ref={collapsedMeasureRef}
         aria-hidden="true"
@@ -358,7 +345,6 @@ export function BottomPromptBar() {
         <kbd className="rounded-[5px] px-1.5 py-0.5 font-mono text-[9.5px]">/</kbd>
       </div>
 
-      {/* Single Unified Liquid-Morphing Bottom Prompt Bar */}
       <div ref={containerRef} className="pointer-events-none relative">
         <motion.div
           initial={false}
@@ -386,7 +372,6 @@ export function BottomPromptBar() {
           />
 
           <div className="os-squircle relative h-full w-full overflow-hidden rounded-[inherit]">
-            {/* Collapsed Pill Layer */}
             <AnimatePresence initial={false}>
               {!launcherOpen && (
                 <motion.button
@@ -416,7 +401,6 @@ export function BottomPromptBar() {
               )}
             </AnimatePresence>
 
-            {/* Expanded Composer Layer */}
             <AnimatePresence initial={false}>
               {launcherOpen && (
                 <motion.div
@@ -471,7 +455,7 @@ export function BottomPromptBar() {
                         e.target.value = "";
                       }}
                     />
-                    {/* Impeccable `/command` Autocomplete List */}
+
                     {isSlashMode && matchingCommands.length > 0 && (
                       <div className="mb-2 flex flex-col gap-1">
                         {matchingCommands.map((cmd, idx) => (
@@ -561,33 +545,49 @@ export function BottomPromptBar() {
                         }}
                         placeholder={
                           isPromptReady
-                            ? 'Escribe o pega tu prompt (o Ctrl+V para adjuntar imagen), o "/" para Impeccable…'
+                            ? 'Describe qué diseñar o editar (Ctrl+V para imagen, "/" para Impeccable)…'
                             : "Vincula un frame al chat para escribirle a Antigravity…"
                         }
                         className="w-full resize-none overflow-y-auto bg-transparent text-[13.5px] leading-[1.6] text-[var(--cs-ink)] placeholder:text-[var(--cs-ink-2)]/70 outline-none"
                       />
+                      {pinnedReferenceIds.length > 0 && (
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                          {pinnedReferenceIds.map((refId) => {
+                            const refObj = references.find((r) => r.id === refId);
+                            return (
+                              <span
+                                key={refId}
+                                className="inline-flex max-w-[220px] items-center gap-1 rounded-full bg-[var(--cs-secondary-container)] px-2.5 py-0.5 text-[10.5px] font-medium text-[var(--cs-on-secondary)]"
+                              >
+                                <Bookmark className="h-3 w-3 shrink-0" />
+                                <span className="truncate">{refObj?.title || refId}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => togglePinnedReference(refId)}
+                                  className="ml-0.5 rounded-full opacity-75 hover:opacity-100"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
 
-                    <div className="mt-2.5 flex items-center justify-between gap-2 px-1">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <WorkflowSelect
+                    {/* Clean non-colliding toolbar */}
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 px-1">
+                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                        <SkillSelect
                           compact
-                          workflowId={activeWorkflowId}
-                          skillId={activeSkillId}
-                          useMobbinPatterns={useMobbinPatterns}
-                          autoPreviewLabel={autoPreview?.shortLabel ?? null}
-                          onSelectWorkflow={(wfId) => setActiveWorkflowId(wfId)}
-                          onSelectManualSkill={(sId) => {
-                            setActiveWorkflowId(null);
-                            setActiveSkillId(sId);
-                          }}
-                          onToggleMobbin={setUseMobbinPatterns}
+                          value={activeSkillId}
+                          onChange={setActiveSkillId}
                           placement="top-start"
                           onOpenManage={() => {
                             setLauncherOpen(false);
-                            setTopDrawerTab("canvas");
+                            setSettingsOpen(true, "skills");
                           }}
-                          className="max-w-[158px]"
+                          className="max-w-[148px] shrink-0"
                         />
 
                         <DesignSystemSelect
@@ -603,16 +603,16 @@ export function BottomPromptBar() {
                           }}
                           placement="top-start"
                           onBeforeCreate={() => setLauncherOpen(false)}
-                          className="max-w-[144px]"
+                          className="max-w-[144px] shrink-0"
                         />
 
                         <button
                           type="button"
                           onClick={() => {
                             setLauncherOpen(false);
-                            setTopDrawerTab("canvas");
+                            setSettingsOpen(true, "frames");
                           }}
-                          className="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-[var(--cs-surface)] px-2.5 py-1 text-[10.5px] font-medium text-[var(--cs-ink-2)] transition hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                          className="inline-flex min-w-0 max-w-[168px] items-center gap-1.5 rounded-full bg-[var(--cs-surface)] px-2.5 py-1 text-[10.5px] font-medium text-[var(--cs-ink-2)] transition hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
                         >
                           <Link2 className="h-3 w-3 shrink-0 text-[var(--cs-primary)]" />
                           <span className="truncate">
@@ -620,9 +620,11 @@ export function BottomPromptBar() {
                               ? activeProto
                                 ? activeProto.title
                                 : `${linkedPrototypes.length} frames`
-                              : isPromptReady
+                              : activeConversationId
                                 ? "Nuevo frame"
-                                : "Sin chat"}
+                                : agentapiAvailable
+                                  ? "Nuevo chat"
+                                  : "Sin chat"}
                           </span>
                         </button>
 
@@ -640,7 +642,7 @@ export function BottomPromptBar() {
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex shrink-0 items-center gap-1.5">
                         <Tooltip
                           label="Adjuntar imagen de referencia (o pega con Ctrl+V)"
                           placement="top"

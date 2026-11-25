@@ -10,14 +10,6 @@ import { M3_SPRING_FAST } from "../lib/motion";
 import { ConcaveCorner } from "./ConcaveCorner";
 import { Tooltip } from "./Tooltip";
 
-const WORKFLOW_BADGE_LABELS: Record<string, string> = {
-  "web-app": "Web App",
-  "mobile-app": "Mobile App",
-  landing: "Landing",
-  editorial: "Awwwards",
-  "explore-3x": "Explorar ×3"
-};
-
 export type ArtboardNodeData = {
   prototype: PrototypeMeta;
 };
@@ -54,6 +46,7 @@ export const ArtboardNode = memo(function ArtboardNode({
     selectedCommentId,
     activeConversationId,
     reviewState,
+    isAnyGenerating,
     setMode,
     setSelectedCommentId,
     setDrawerOpen,
@@ -72,6 +65,7 @@ export const ArtboardNode = memo(function ArtboardNode({
       selectedCommentId: s.selectedCommentId,
       activeConversationId: s.activeConversationId,
       reviewState: s.reviewingPrototypes[prototype.id] ?? null,
+      isAnyGenerating: s.prototypes.some((p) => p.generationStatus === "generating"),
       setMode: s.setMode,
       setSelectedCommentId: s.setSelectedCommentId,
       setDrawerOpen: s.setDrawerOpen,
@@ -136,6 +130,7 @@ export const ArtboardNode = memo(function ArtboardNode({
   };
 
   const openMenuAt = (screenX: number, screenY: number) => {
+    if (isAnyGenerating) return;
     setContextMenu({ kind: "node", prototypeId: prototype.id, screenX, screenY });
   };
 
@@ -168,13 +163,15 @@ export const ArtboardNode = memo(function ArtboardNode({
   };
 
   const isLinked = Boolean(prototype.linkedConversationId);
+  const isGenerating = prototype.generationStatus === "generating";
   const workingCount = comments.filter(
     (c) => c.status === "in_progress" || c.status === "queued"
   ).length;
   const isReviewing = reviewingVisual || Boolean(reviewState);
   const isMoveMode = mode === "move";
   const blockIframePointer = isMoveMode || draggingNode;
-  const shellFill = selected || isReviewing ? "var(--cs-surface-high)" : "var(--cs-surface)";
+  const shellFill =
+    selected || isReviewing || isGenerating ? "var(--cs-surface-high)" : "var(--cs-surface)";
 
   return (
     <div
@@ -233,7 +230,9 @@ export const ArtboardNode = memo(function ArtboardNode({
             className="absolute -bottom-[1px] -right-[12px]"
           />
 
-          {isReviewing ? (
+          {isGenerating ? (
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--cs-primary)]" />
+          ) : isReviewing ? (
             <Eye className="h-3.5 w-3.5 shrink-0 animate-pulse text-[var(--cs-primary)]" />
           ) : workingCount > 0 ? (
             <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--cs-primary)]" />
@@ -243,7 +242,11 @@ export const ArtboardNode = memo(function ArtboardNode({
           <span className="truncate text-[11.5px] font-medium tracking-[-0.01em] text-[var(--cs-ink)]">
             {prototype.title}
           </span>
-          {isReviewing ? (
+          {isGenerating ? (
+            <span className="inline-flex h-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--cs-primary)] px-2.5 pt-[1.5px] text-[9.5px] font-semibold leading-none text-[var(--cs-on-primary)]">
+              {prototype.generationLabel || "Generando…"}
+            </span>
+          ) : isReviewing ? (
             <span className="inline-flex h-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--cs-primary)] px-2.5 pt-[1.5px] text-[9.5px] font-semibold leading-none text-[var(--cs-on-primary)]">
               {reviewState?.label ?? "Revisando…"}
             </span>
@@ -251,13 +254,9 @@ export const ArtboardNode = memo(function ArtboardNode({
             <span className="inline-flex h-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--cs-primary)] px-2.5 pt-[1.5px] text-[9.5px] font-semibold leading-none text-[var(--cs-on-primary)]">
               Editando
             </span>
-          ) : prototype.workflowId || prototype.designSkill || prototype.designSystem || prototype.lastAudit ? (
+          ) : prototype.designSkill || prototype.designSystem || prototype.lastAudit ? (
             <div className="flex shrink-0 items-center gap-1">
-              {prototype.workflowId ? (
-                <span className="inline-flex h-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--cs-secondary-container)] px-2 pt-[1.5px] text-[9.5px] font-medium leading-none text-[var(--cs-on-secondary)]">
-                  {WORKFLOW_BADGE_LABELS[prototype.workflowId] ?? prototype.workflowId}
-                </span>
-              ) : prototype.designSkill ? (
+              {prototype.designSkill ? (
                 <span className="inline-flex h-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--cs-surface)] px-2 pt-[1.5px] text-[9.5px] font-medium leading-none text-[var(--cs-ink-2)]">
                   {prototype.designSkill.name}
                 </span>
@@ -275,7 +274,7 @@ export const ArtboardNode = memo(function ArtboardNode({
               )}
               {prototype.lastAudit?.mustFix ? (
                 <Tooltip
-                  label="Defectos detectados (Multi-Resolución / Anti-Slop)"
+                  label="Defectos detectados (Multi-Resolución / Impeccable)"
                   description={(() => {
                     const a = prototype.lastAudit!;
                     const r = a.responsive;
@@ -305,8 +304,8 @@ export const ArtboardNode = memo(function ArtboardNode({
                   label={`Gate verificado (${prototype.lastAudit.score}/100)`}
                   description={
                     prototype.lastAudit.responsive
-                      ? "Desktop ✓ · 720p ✓ · Mobile ✓ · 2K/4K ✓ — 0 defectos bloqueantes en DOM vivo, WCAG, Anti-Slop y Humanizer."
-                      : "0 defectos bloqueantes en DOM vivo, WCAG, Anti-Slop y Humanizer."
+                      ? "Desktop ✓ · 720p ✓ · Mobile ✓ · 2K/4K ✓ — 0 defectos bloqueantes en DOM vivo, WCAG e Impeccable."
+                      : "0 defectos bloqueantes en DOM vivo, WCAG e Impeccable."
                   }
                   placement="top"
                 >
@@ -420,15 +419,20 @@ export const ArtboardNode = memo(function ArtboardNode({
             </button>
           </Tooltip>
 
-          <Tooltip label="Acciones del frame" placement="top">
+          <Tooltip
+            label={isAnyGenerating ? "Menú bloqueado durante la generación" : "Acciones del frame"}
+            placement="top"
+          >
             <button
               type="button"
+              disabled={isAnyGenerating}
               onClick={(e) => {
                 e.stopPropagation();
+                if (isAnyGenerating) return;
                 const rect = e.currentTarget.getBoundingClientRect();
                 openMenuAt(rect.right - 220, rect.bottom + 8);
               }}
-              className="flex h-5 w-5 items-center justify-center rounded-full text-[var(--cs-ink-2)] transition-colors hover:bg-[var(--cs-shell)]/60 hover:text-[var(--cs-ink)]"
+              className="flex h-5 w-5 items-center justify-center rounded-full text-[var(--cs-ink-2)] transition-colors hover:bg-[var(--cs-shell)]/60 hover:text-[var(--cs-ink)] disabled:cursor-not-allowed disabled:opacity-35"
             >
               <MoreHorizontal className="h-3.5 w-3.5" />
             </button>

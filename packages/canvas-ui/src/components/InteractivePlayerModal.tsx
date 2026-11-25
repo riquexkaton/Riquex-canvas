@@ -2,8 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   AppWindow,
+  Check,
   ChevronUp,
+  Code2,
   Crosshair,
+  Download,
   Laptop,
   Maximize2,
   Monitor,
@@ -14,7 +17,7 @@ import {
 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useCanvasStore } from "../store/canvasStore";
-import { apiUrl } from "../lib/api";
+import { apiFetch, apiUrl } from "../lib/api";
 import { M3_EASE_EFFECTS, M3_SPRING_FAST, M3_SPRING_SPATIAL } from "../lib/motion";
 import { ConcaveCorner } from "./ConcaveCorner";
 import { Tooltip } from "./Tooltip";
@@ -40,6 +43,7 @@ export function InteractivePlayerModal() {
   const [viewport, setViewport] = useState<PlayerViewport>("full");
   const [notchHidden, setNotchHidden] = useState(false);
   const [notchPeeking, setNotchPeeking] = useState(false);
+  const [copiedHtml, setCopiedHtml] = useState(false);
 
   const {
     playingPrototypeId,
@@ -49,7 +53,8 @@ export function InteractivePlayerModal() {
     reloadTokens,
     setPlayingPrototypeId,
     setMode,
-    bumpReload
+    bumpReload,
+    showToast
   } = useCanvasStore(
     useShallow((s) => ({
       playingPrototypeId: s.playingPrototypeId,
@@ -59,7 +64,8 @@ export function InteractivePlayerModal() {
       reloadTokens: s.reloadTokens,
       setPlayingPrototypeId: s.setPlayingPrototypeId,
       setMode: s.setMode,
-      bumpReload: s.bumpReload
+      bumpReload: s.bumpReload,
+      showToast: s.showToast
     }))
   );
 
@@ -108,6 +114,42 @@ export function InteractivePlayerModal() {
       .map((c) => ({ commentId: c.id, selector: c.dom!.selector }));
     win.postMessage({ type: "rq:track-selectors", selectors }, "*");
   }, [mode, comments, prototype, reloadToken]);
+
+  const handleCopyHtml = async () => {
+    if (!prototype) return;
+    try {
+      const res = await apiFetch(`api/prototypes/${encodeURIComponent(prototype.id)}/html`);
+      if (!res.ok) throw new Error("read error");
+      const html = await res.text();
+      await navigator.clipboard.writeText(html);
+      setCopiedHtml(true);
+      showToast(`HTML de "${prototype.title}" copiado`, "success");
+      window.setTimeout(() => setCopiedHtml(false), 1800);
+    } catch {
+      showToast("No se pudo copiar el código HTML.", "warn");
+    }
+  };
+
+  const handleDownloadHtml = async () => {
+    if (!prototype) return;
+    try {
+      const res = await apiFetch(`api/prototypes/${encodeURIComponent(prototype.id)}/html`);
+      if (!res.ok) throw new Error("read error");
+      const html = await res.text();
+      const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${prototype.id}.html`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast(`Descargado ${prototype.id}.html`, "success");
+    } catch {
+      showToast("No se pudo descargar el HTML.", "warn");
+    }
+  };
 
   const isPicking = mode === "pick";
   const activeVp = PLAYER_VIEWPORTS.find((v) => v.id === viewport) || PLAYER_VIEWPORTS[0];
@@ -223,6 +265,31 @@ export function InteractivePlayerModal() {
                   </button>
                 </Tooltip>
 
+                {/* Copy / Download Artifact HTML */}
+                <Tooltip label={copiedHtml ? "Copiado" : "Copiar código HTML"} placement="bottom">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyHtml()}
+                    className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--cs-ink-2)] transition-colors hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                  >
+                    {copiedHtml ? (
+                      <Check className="h-3.5 w-3.5 text-[var(--cs-primary)]" />
+                    ) : (
+                      <Code2 className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </Tooltip>
+
+                <Tooltip label="Descargar .html" placement="bottom">
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadHtml()}
+                    className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--cs-ink-2)] transition-colors hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                  </button>
+                </Tooltip>
+
                 {/* Reload Interactive State */}
                 <Tooltip label="Reiniciar vista" placement="bottom">
                   <button
@@ -298,7 +365,7 @@ export function InteractivePlayerModal() {
               className={`relative overflow-hidden bg-[var(--cs-shell)] ${
                 viewport === "full"
                   ? "rounded-none"
-                  : "os-squircle rounded-[28px] shadow-[0_18px_48px_rgba(0,0,0,0.48)]"
+                  : "os-squircle rounded-[28px]"
               }`}
             >
               <iframe

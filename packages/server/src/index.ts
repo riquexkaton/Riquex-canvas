@@ -14,21 +14,24 @@ import {
   CreateCustomSkillInputSchema,
   CreateDesignSystemInputSchema,
   CreatePrototypeInputSchema,
-  DesignWorkflowIdSchema,
+  ExtractUrlInputSchema,
   GeneratePrototypeInputSchema,
   ImpeccableRunInputSchema,
   RedesignPrototypeInputSchema,
+  SaveReferenceInputSchema,
+  SearchReferencesInputSchema,
   VIEWPORT_DIMENSIONS,
   ViewportPresetSchema,
   WsEvent
 } from "@riquex/shared";
 import { buildSkeletonHtml, CanvasStore } from "./store.js";
+import { buildReactPrototypeHtml, bundleReactAppToIife } from "./reactShell.js";
 import { AgentPresenceManager } from "./agents.js";
 import { AntigravityDispatcher } from "./dispatcher.js";
 import { scanPrototypeWithImpeccable } from "./impeccable.js";
 import { DesignSkillRegistry } from "./skills.js";
-import { DesignWorkflowRegistry, classifyPromptToWorkflow } from "./workflows.js";
 import { DesignSystemRegistry } from "./designSystems.js";
+import { ReferenceLibraryRegistry } from "./references.js";
 import { SnapshotBroker } from "./snapshots.js";
 import { registerPreviewRoutes } from "./preview.js";
 import { startPrototypeWatcher } from "./watcher.js";
@@ -47,6 +50,15 @@ const serverConversationId = process.env.ANTIGRAVITY_CONVERSATION_ID || null;
 
 const store = new CanvasStore(workspaceDir);
 await store.init();
+// Recover any stale "generating" frames left over from an interrupted previous server session
+for (const existingProto of await store.listPrototypes()) {
+  if (existingProto.generationStatus === "generating") {
+    await store.updatePrototype(existingProto.id, {
+      generationStatus: "ready",
+      generationLabel: undefined
+    });
+  }
+}
 
 const wsClients = new Set<WSContext>();
 const sseClients = new Set<(payload: string) => void>();
@@ -80,7 +92,7 @@ const dispatcher = new AntigravityDispatcher(
 
 const snapshots = new SnapshotBroker(store, broadcast);
 const skills = new DesignSkillRegistry(store);
-const workflows = new DesignWorkflowRegistry(store, skills);
+const references = new ReferenceLibraryRegistry();
 const designSystems = new DesignSystemRegistry(store);
 
 function buildGeneratingPlaceholderHtml(
@@ -112,7 +124,7 @@ app.use("*", async (c, next) => {
   console.log(`[http] ${c.req.method} ${c.req.path} -> ${c.res.status}`);
 });
 
-// Serve Antigravity's native sidecar preload.js if available (exposes window.sidecar & forwards shortcuts)
+// Serve Antigravity's native sidecar preload.js if available
 app.get("/preload.js", async (c) => {
   const home = process.env.USERPROFILE || process.env.HOME || "";
   const candidates = [
@@ -133,10 +145,8 @@ app.get("/preload.js", async (c) => {
   });
 });
 
-// Keep sidecar_sdk preload.js calls quiet (0 console errors)
 app.post("/_sidecar/get-conversation-metadata", (c) => c.json({ ok: true }));
 
-// Health check
 app.get("/api/health", (c) =>
   c.json({
     ok: true,
@@ -147,7 +157,6 @@ app.get("/api/health", (c) =>
   })
 );
 
-// Initial full state
 app.get("/api/state", async (c) => {
   const [prototypes, comments, clarifications] = await Promise.all([
     store.listPrototypes(),
@@ -246,7 +255,7 @@ app.delete("/api/clarifications/:id", async (c) => {
   return c.json({ ok: true });
 });
 
-// Prototypes CRUD
+// Prototypes CRUD + Artifacts HTML export/update/assets
 app.get("/api/prototypes", async (c) => {
   return c.json(await store.listPrototypes());
 });
@@ -259,7 +268,108 @@ app.post("/api/prototypes", async (c) => {
   }
   const proto = await store.createPrototype(parsed.data);
   broadcast({ type: "prototype:updated", prototype: proto });
+  if (proto.generationStatus === "generating") {
+    broadcast({ type: "canvas:focus", prototypeId: proto.id });
+  }
   return c.json(proto, 201);
+});
+
+app.get("/api/prototypes/:id/html", async (c) => {
+  const id = c.req.param("id");
+  const proto = await store.getPrototype(id);
+  if (!proto) return c.json({ error: "Not found" }, 404);
+  const html = await fs.promises.readFile(store.prototypeHtmlPath(id), "utf-8").catch(() => "");
+  const headers: Record<string, string> = {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store"
+  };
+  if (c.req.query("download") === "1") {
+    headers["Content-Disposition"] = `attachment; filename="${proto.id}.html"`;
+  }
+  return c.body(html, 200, headers);
+});
+
+app.put("/api/prototypes/:id/html", async (c) => {
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  let html = typeof body?.html === "string" ? body.html : "";
+  const tsx = typeof body?.tsx === "string" ? body.tsx : "";
+  const headHtml = typeof body?.headHtml === "string" ? body.headHtml : undefined;
+
+  if (tsx.trim()) {
+    const existing = await store.getPrototype(id);
+    if (!existing) return c.json({ error: "Not found" }, 404);
+    const pDir = store.prototypeDir(id);
+    await fs.promises.writeFile(path.join(pDir, "App.tsx"), tsx, "utf-8");
+    if (!html.trim()) {
+      const bundleJs = await bundleReactAppToIife(pDir, "App.tsx", store.workspaceDir);
+      await fs.promises.writeFile(path.join(pDir, "bundle.js"), bundleJs, "utf-8");
+      html = buildReactPrototypeHtml({
+        title: (typeof body?.title === "string" && body.title.trim()) || existing.title,
+        headHtml
+      });
+    }
+  }
+  if (!html.trim()) return c.json({ error: "HTML o TSX vacío" }, 400);
+
+  const patch: Parameters<CanvasStore["updatePrototypeHtml"]>[2] = {
+    generationStatus: "ready",
+    generationLabel: undefined
+  };
+  if (typeof body?.title === "string" && body.title.trim()) patch.title = body.title.trim();
+  if (typeof body?.description === "string") patch.description = body.description;
+  const parsedVp = ViewportPresetSchema.safeParse(body?.viewport);
+  if (parsedVp.success) patch.viewport = parsedVp.data;
+  if (body?.designSkillId !== undefined) {
+    patch.designSkill = body.designSkillId
+      ? await skills.resolveSkillRef(String(body.designSkillId))
+      : null;
+  }
+  if (body?.designSystemId !== undefined) {
+    patch.designSystem = body.designSystemId
+      ? await designSystems.resolveSystemRef(String(body.designSystemId))
+      : null;
+  }
+
+  const updated = await store.updatePrototypeHtml(id, html, patch);
+  if (!updated) return c.json({ error: "Not found" }, 404);
+  snapshots.setReviewing(updated.id, false);
+  const staticScan = await scanPrototypeWithImpeccable(store, updated, { includeTrend: false });
+  broadcast({ type: "prototype:updated", prototype: updated });
+  broadcast({
+    type: "prototype:reload",
+    prototypeId: updated.id,
+    changedFile: "index.html",
+    timestamp: Date.now()
+  });
+  return c.json({
+    ok: true,
+    prototype: updated,
+    htmlFile: store.prototypeHtmlPath(updated.id),
+    staticImpeccableFindingsCount: staticScan.findings.length,
+    staticImpeccableFindings: staticScan.findings.slice(0, 8)
+  });
+});
+
+app.post("/api/prototypes/:id/assets", async (c) => {
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const fileName = typeof body?.fileName === "string" ? body.fileName.trim() : "";
+  const sourcePath = typeof body?.sourcePath === "string" ? body.sourcePath.trim() : "";
+  const base64Data = typeof body?.base64Data === "string" ? body.base64Data.trim() : "";
+  if (!fileName || (!sourcePath && !base64Data)) {
+    return c.json({ error: "Se requiere fileName y sourcePath o base64Data." }, 400);
+  }
+  try {
+    const buf = sourcePath
+      ? await fs.promises.readFile(sourcePath)
+      : Buffer.from(base64Data.replace(/^data:[^;]+;base64,/, ""), "base64");
+    const saved = await store.savePrototypeAsset(id, fileName, buf);
+    if (!saved) return c.json({ error: "Prototipo no encontrado" }, 404);
+    return c.json({ ok: true, ...saved }, 201);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
 });
 
 app.patch("/api/prototypes/:id", async (c) => {
@@ -288,7 +398,7 @@ app.delete("/api/prototypes/:id", async (c) => {
   return c.json({ ok: true });
 });
 
-// Comments CRUD + Instant Antigravity Dispatch (Strict Guardrail)
+// Comments CRUD + Instant Antigravity Dispatch
 app.get("/api/comments", async (c) => {
   return c.json(await store.listComments());
 });
@@ -334,7 +444,6 @@ app.patch("/api/comments/:id", async (c) => {
   if (!updated) return c.json({ error: "Not found" }, 404);
   broadcast({ type: "comment:updated", comment: updated });
 
-  // If user added a follow-up reply and autoDispatch is true, re-trigger linked conversation
   if (body.reply?.author === "user" && body.autoDispatch !== false && updated.linkedConversationId) {
     await dispatcher.dispatchComment(updated.id);
   }
@@ -350,38 +459,7 @@ app.delete("/api/comments/:id", async (c) => {
   return c.json({ ok: true });
 });
 
-// Design Workflows Registry & live Auto intent classifier
-app.get("/api/workflows", async (c) => {
-  return c.json(await workflows.listWorkflows());
-});
-
-app.patch("/api/workflows/config", async (c) => {
-  const body = await c.req.json().catch(() => ({}));
-  const parsedId =
-    body?.defaultWorkflowId !== undefined
-      ? DesignWorkflowIdSchema.safeParse(body.defaultWorkflowId)
-      : null;
-  await workflows.updateConfig({
-    defaultWorkflowId: parsedId?.success ? parsedId.data : undefined,
-    useMobbinPatterns:
-      typeof body?.useMobbinPatterns === "boolean" ? body.useMobbinPatterns : undefined
-  });
-  broadcast({ type: "workflows:updated", timestamp: Date.now() });
-  return c.json(await workflows.listWorkflows());
-});
-
-app.post("/api/workflows/preview", async (c) => {
-  const body = await c.req.json().catch(() => ({}));
-  const prompt = typeof body?.prompt === "string" ? body.prompt : "";
-  const vpParsed = ViewportPresetSchema.safeParse(body?.viewport);
-  const classification = classifyPromptToWorkflow(
-    prompt,
-    vpParsed.success ? vpParsed.data : undefined
-  );
-  return c.json(classification);
-});
-
-// Design Skills Registry & 1-click installer
+// Design Skills Registry (Impeccable + Custom User Skills)
 app.get("/api/skills", async (c) => {
   return c.json(await skills.listSkills());
 });
@@ -395,20 +473,6 @@ app.patch("/api/skills/config", async (c) => {
   });
   broadcast({ type: "skills:updated", timestamp: Date.now() });
   return c.json(await skills.listSkills());
-});
-
-app.post("/api/skills/install", async (c) => {
-  const body = await c.req.json().catch(() => ({}));
-  const result = await skills.installSkill({
-    catalogId: typeof body?.catalogId === "string" ? body.catalogId : undefined,
-    packageSpec: typeof body?.packageSpec === "string" ? body.packageSpec : undefined,
-    skillFlag: typeof body?.skillFlag === "string" ? body.skillFlag : undefined
-  });
-  if (result.ok) {
-    broadcast({ type: "skills:updated", timestamp: Date.now() });
-  }
-  const state = await skills.listSkills();
-  return c.json({ ...result, state }, result.ok ? 200 : 400);
 });
 
 // Create a user custom Design Skill (from prompt, existing frame, or manual Markdown)
@@ -517,7 +581,7 @@ app.delete("/api/skills/:id", async (c) => {
   return c.json({ ok: true, state });
 });
 
-// Design Systems Registry & Creation (from prompt or existing frame)
+// Design Systems Registry & Creation (prompt, url via designlang, frame, images)
 app.get("/api/design-systems", async (c) => {
   return c.json(await designSystems.listSystems());
 });
@@ -626,7 +690,10 @@ app.post("/api/design-systems", async (c) => {
       x: startX,
       y: startY,
       linkedConversationId: conversationId,
-      designSystem: sysRef
+      designSystem: sysRef,
+      generationStatus: "generating",
+      generationLabel:
+        input.origin === "url" ? `Extrayendo ${cleanSourceUrl}…` : `Creando DS "${system.name}"…`
     });
     await designSystems.saveSystemFiles(system.id, {
       specimenPrototypeId: specimenPrototype.id,
@@ -699,12 +766,16 @@ app.put("/api/design-systems/:id/files", async (c) => {
         : undefined,
     tokensCss: typeof body?.tokensCss === "string" ? body.tokensCss : undefined,
     designMd: typeof body?.designMd === "string" ? body.designMd : undefined,
-    preview: body?.preview && typeof body.preview === "object" ? body.preview : undefined
+    preview: body?.preview && typeof body.preview === "object" ? body.preview : undefined,
+    status: body?.status === "ready" || body?.status === "generating" ? body.status : undefined
   });
   if (!updated) return c.json({ error: "Design System no encontrado" }, 404);
   broadcast({ type: "design-systems:updated", timestamp: Date.now() });
-  const state = await designSystems.listSystems();
-  return c.json({ ok: true, system: updated, state });
+  const [state, validation] = await Promise.all([
+    designSystems.listSystems(),
+    designSystems.validateSystem(id)
+  ]);
+  return c.json({ ok: true, system: updated, validation, state });
 });
 
 app.delete("/api/design-systems/:id", async (c) => {
@@ -789,6 +860,11 @@ app.post("/api/prototypes/:id/apply-design-system", async (c) => {
 
   if (!dispatchResult.dispatched) {
     snapshots.setReviewing(target.id, false);
+    const reverted = await store.updatePrototype(target.id, {
+      generationStatus: "ready",
+      generationLabel: undefined
+    });
+    if (reverted) broadcast({ type: "prototype:updated", prototype: reverted });
   }
 
   return c.json(
@@ -817,6 +893,20 @@ app.post("/api/prototypes/generate", async (c) => {
   }
 
   const resolvedDesignSystem = await designSystems.resolveSystemRef(input.designSystemId);
+  const refsConfig = await references.readConfig();
+  const pinnedIds = input.pinnedReferenceIds ?? [];
+  const shouldMatchRefs = refsConfig.useCuratedReferences || pinnedIds.length > 0;
+  const curatedReferences = shouldMatchRefs
+    ? await references.matchForPrompt({
+        prompt: input.prompt.trim(),
+        pinnedReferenceIds: pinnedIds,
+        onlyPinned: !refsConfig.useCuratedReferences && pinnedIds.length > 0,
+        limit: 2
+      })
+    : [];
+  if (curatedReferences.length > 0) {
+    void references.markUsed(curatedReferences.map((r) => r.id));
+  }
 
   const baseTitle =
     input.title?.trim() ||
@@ -837,91 +927,14 @@ app.post("/api/prototypes/generate", async (c) => {
   const startX = input.x ?? (existing.length === 0 ? 80 : maxRight + 100);
   const startY = input.y ?? 80;
 
-  // Workflow pipeline mode (role-separated single primary director + Anti-Slop & Live Browser Gate)
-  if (input.workflowId && input.skillIds.length <= 1) {
-    const plan = await workflows.resolveWorkflowPlan({
-      workflowId: input.workflowId,
-      prompt: input.prompt.trim(),
-      viewport: input.viewport,
-      useMobbinPatterns: input.useMobbinPatterns
-    });
-
-    const exploreLabels = [
-      "Dirección 1 (Editorial)",
-      "Dirección 2 (Funcional)",
-      "Dirección 3 (Atmosférica)"
-    ];
-    const createdPrototypes: Awaited<ReturnType<CanvasStore["createPrototype"]>>[] = [];
-    for (let i = 0; i < plan.frameCount; i++) {
-      const frameTitle =
-        plan.frameCount > 1 ? `${baseTitle} — ${exploreLabels[i] || `Opción ${i + 1}`}` : baseTitle;
-      const badgeLabel = resolvedDesignSystem
-        ? `${plan.shortLabel} · ${resolvedDesignSystem.name}`
-        : plan.shortLabel;
-      const proto = await store.createPrototype({
-        title: frameTitle,
-        description: input.prompt.trim().slice(0, 160),
-        html: buildGeneratingPlaceholderHtml(
-          frameTitle,
-          input.prompt.trim(),
-          badgeLabel,
-          input.viewport
-        ),
-        viewport: input.viewport,
-        width: dims.width,
-        height: dims.height,
-        x: startX + i * (dims.width + 88),
-        y: startY,
-        linkedConversationId: conversationId,
-        workflowId: plan.workflowId,
-        designSkill: plan.primarySkill,
-        designSystem: resolvedDesignSystem
-      });
-      broadcast({ type: "prototype:updated", prototype: proto });
-      snapshots.setReviewing(proto.id, true, `Flujo ${plan.shortLabel}…`);
-      createdPrototypes.push(proto);
-    }
-
-    if (createdPrototypes[0]) {
-      broadcast({ type: "canvas:focus", prototypeId: createdPrototypes[0].id });
-    }
-
-    const dispatchResult = await dispatcher.dispatchWorkflowFrames({
-      conversationId,
-      prompt: input.prompt.trim(),
-      plan,
-      designSystem: resolvedDesignSystem,
-      targets: createdPrototypes
-    });
-
-    if (!dispatchResult.dispatched) {
-      for (const p of createdPrototypes) {
-        snapshots.setReviewing(p.id, false);
-      }
-    }
-
-    return c.json(
-      {
-        ...dispatchResult,
-        workflow: {
-          workflowId: plan.workflowId,
-          workflowName: plan.workflowName,
-          shortLabel: plan.shortLabel
-        },
-        prototypes: createdPrototypes
-      },
-      dispatchResult.dispatched ? 201 : 409
-    );
-  }
-
-  const requestedIds = input.skillIds.length > 0 ? input.skillIds.slice(0, 3) : [null];
+  const requestedIds = input.skillIds.length > 0 ? input.skillIds.slice(0, 3) : ["impeccable"];
   const resolvedSkills = await Promise.all(
     requestedIds.map((sid) => skills.resolveSkillRef(sid))
   );
 
   const targets: Array<{
     prototype: Awaited<ReturnType<CanvasStore["createPrototype"]>>;
-    skill: typeof resolvedSkills[number];
+    skill: (typeof resolvedSkills)[number];
     designSystem?: typeof resolvedDesignSystem;
   }> = [];
   for (let i = 0; i < resolvedSkills.length; i++) {
@@ -945,10 +958,11 @@ app.post("/api/prototypes/generate", async (c) => {
       y: startY,
       linkedConversationId: conversationId,
       designSkill: skill,
-      designSystem: resolvedDesignSystem
+      designSystem: resolvedDesignSystem,
+      generationStatus: "generating",
+      generationLabel: `Diseñando con ${skillLabel}…`
     });
     broadcast({ type: "prototype:updated", prototype: proto });
-    snapshots.setReviewing(proto.id, true, `Diseñando con ${skillLabel}…`);
     targets.push({ prototype: proto, skill, designSystem: resolvedDesignSystem });
   }
 
@@ -961,12 +975,17 @@ app.post("/api/prototypes/generate", async (c) => {
     prompt: input.prompt.trim(),
     mode: "create",
     designSystem: resolvedDesignSystem,
+    curatedReferences,
     targets
   });
 
   if (!dispatchResult.dispatched) {
     for (const t of targets) {
-      snapshots.setReviewing(t.prototype.id, false);
+      const errProto = await store.updatePrototype(t.prototype.id, {
+        generationStatus: "error",
+        generationLabel: undefined
+      });
+      if (errProto) broadcast({ type: "prototype:updated", prototype: errProto });
     }
   }
 
@@ -979,7 +998,7 @@ app.post("/api/prototypes/generate", async (c) => {
   );
 });
 
-// Redesign an existing frame (or a side-by-side copy) with a different Design Skill
+// Redesign an existing frame (or a side-by-side copy) with a Design Skill
 app.post("/api/prototypes/:id/redesign", async (c) => {
   const id = c.req.param("id");
   const source = await store.getPrototype(id);
@@ -1018,11 +1037,12 @@ app.post("/api/prototypes/:id/redesign", async (c) => {
       designSystem: resolvedDs
     });
     if (!copy) return c.json({ error: "No se pudo duplicar el frame" }, 500);
-    if (!copy.linkedConversationId) {
-      target = (await store.updatePrototype(copy.id, { linkedConversationId: conversationId })) ?? copy;
-    } else {
-      target = copy;
-    }
+    target =
+      (await store.updatePrototype(copy.id, {
+        linkedConversationId: copy.linkedConversationId || conversationId,
+        generationStatus: "generating",
+        generationLabel: `Rediseñando con ${skillLabel}…`
+      })) ?? copy;
     broadcast({ type: "prototype:updated", prototype: target });
     broadcast({ type: "canvas:focus", prototypeId: target.id });
   } else {
@@ -1030,7 +1050,9 @@ app.post("/api/prototypes/:id/redesign", async (c) => {
       (await store.updatePrototype(source.id, {
         designSkill: skill,
         designSystem: resolvedDs,
-        linkedConversationId: conversationId
+        linkedConversationId: conversationId,
+        generationStatus: "generating",
+        generationLabel: `Rediseñando con ${skillLabel}…`
       })) ?? source;
     broadcast({ type: "prototype:updated", prototype: target });
   }
@@ -1058,6 +1080,11 @@ app.post("/api/prototypes/:id/redesign", async (c) => {
 
   if (!dispatchResult.dispatched) {
     snapshots.setReviewing(target.id, false);
+    const reverted = await store.updatePrototype(target.id, {
+      generationStatus: "ready",
+      generationLabel: undefined
+    });
+    if (reverted) broadcast({ type: "prototype:updated", prototype: reverted });
   }
 
   return c.json(
@@ -1066,7 +1093,7 @@ app.post("/api/prototypes/:id/redesign", async (c) => {
   );
 });
 
-// Prompt bar dispatch (supports creating the first frame or editing existing ones with optional skill, DS & image references)
+// Prompt bar dispatch (Antigravity + Impeccable / Custom Skill / Libre + Design System + Curated References)
 app.post("/api/prompt", async (c) => {
   const body = await c.req.json();
   const conversationId =
@@ -1103,55 +1130,122 @@ app.post("/api/prompt", async (c) => {
   }
 
   const skillId = typeof body?.skillId === "string" ? body.skillId : null;
-  const parsedWorkflow =
-    typeof body?.workflowId === "string"
-      ? DesignWorkflowIdSchema.safeParse(body.workflowId)
-      : null;
-  const useMobbinPatterns =
-    typeof body?.useMobbinPatterns === "boolean" ? body.useMobbinPatterns : undefined;
+  const useCuratedReferences =
+    typeof body?.useCuratedReferences === "boolean" ? body.useCuratedReferences : undefined;
+  const pinnedReferenceIds = Array.isArray(body?.pinnedReferenceIds)
+    ? body.pinnedReferenceIds.filter(
+        (id: unknown): id is string => typeof id === "string" && id.trim().length > 0
+      )
+    : [];
   const designSystemId =
     typeof body?.designSystemId === "string" ? body.designSystemId : null;
   const selectedPrototypeId =
     typeof body?.selectedPrototypeId === "string" && body.selectedPrototypeId.trim()
       ? body.selectedPrototypeId.trim()
       : null;
-  const selectedProto = selectedPrototypeId
-    ? await store.getPrototype(selectedPrototypeId)
-    : null;
-  const workflowPlan = parsedWorkflow?.success
-    ? await workflows.resolveWorkflowPlan({
-        workflowId: parsedWorkflow.data,
-        prompt: prompt || "Diseño visual desde el canvas",
-        viewport: selectedProto?.viewport,
-        useMobbinPatterns
-      })
-    : null;
-  const skill = workflowPlan ? workflowPlan.primarySkill : await skills.resolveSkillRef(skillId);
+
+  const refsConfig = await references.readConfig();
+  const autoRefs = useCuratedReferences ?? refsConfig.useCuratedReferences;
+  const curatedReferences =
+    autoRefs || pinnedReferenceIds.length > 0
+      ? await references.matchForPrompt({
+          prompt: prompt || "Diseño visual desde el canvas",
+          pinnedReferenceIds,
+          onlyPinned: !autoRefs && pinnedReferenceIds.length > 0,
+          limit: 2
+        })
+      : [];
+  if (curatedReferences.length > 0) {
+    void references.markUsed(curatedReferences.map((r) => r.id));
+  }
+
+  const skill = await skills.resolveSkillRef(skillId);
   const designSystem = await designSystems.resolveSystemRef(designSystemId);
+
+  // Instant 0ms loader frame creation when creating a new frame from BottomPromptBar
+  let targetPrototype: Awaited<ReturnType<CanvasStore["createPrototype"]>> | null = null;
+  let editedSelectedPrototype: Awaited<ReturnType<CanvasStore["getPrototype"]>> | null = null;
+  const skillLabel = skill ? skill.name : "Libre";
+
+  if (!selectedPrototypeId) {
+    const inferredViewport: "desktop" | "mobile" =
+      /\b(m[oó]vil|mobile|iphone|ios|android|pantalla\s+de\s+app|app\s+m[oó]vil)\b/i.test(prompt)
+        ? "mobile"
+        : "desktop";
+    const dims = VIEWPORT_DIMENSIONS[inferredViewport];
+    const frameTitle =
+      prompt
+        .split(/\r?\n/)[0]
+        .replace(/\s+/g, " ")
+        .slice(0, 46)
+        .trim() || "Nuevo diseño";
+
+    targetPrototype = await store.createPrototype({
+      title: frameTitle,
+      description: prompt.slice(0, 160),
+      html: buildGeneratingPlaceholderHtml(
+        frameTitle,
+        prompt,
+        designSystem ? `${skillLabel} · ${designSystem.name}` : skillLabel,
+        inferredViewport
+      ),
+      viewport: inferredViewport,
+      width: dims.width,
+      height: dims.height,
+      linkedConversationId: conversationId,
+      designSkill: skill,
+      designSystem,
+      generationStatus: "generating",
+      generationLabel: `Diseñando con ${skillLabel}…`
+    });
+    broadcast({ type: "prototype:updated", prototype: targetPrototype });
+    broadcast({ type: "canvas:focus", prototypeId: targetPrototype.id });
+  } else {
+    editedSelectedPrototype = await store.updatePrototype(selectedPrototypeId, {
+      generationStatus: "generating",
+      generationLabel: `Actualizando con ${skillLabel}…`
+    });
+    if (editedSelectedPrototype) {
+      broadcast({ type: "prototype:updated", prototype: editedSelectedPrototype });
+    }
+  }
+
   const result = await dispatcher.dispatchCanvasPrompt(
     conversationId,
     prompt || "Usa las imágenes adjuntas como referencia visual.",
     {
       skill,
-      workflowPlan,
       designSystem,
       selectedPrototypeId,
-      attachments
+      targetPrototype,
+      attachments,
+      curatedReferences
     }
   );
-  return c.json(
-    {
-      ...result,
-      workflow: workflowPlan
-        ? {
-            workflowId: workflowPlan.workflowId,
-            workflowName: workflowPlan.workflowName,
-            shortLabel: workflowPlan.shortLabel
-          }
-        : null
-    },
-    result.dispatched ? 200 : 409
-  );
+
+  if (targetPrototype) {
+    if (!result.dispatched) {
+      await store.deletePrototype(targetPrototype.id);
+      broadcast({ type: "prototype:deleted", prototypeId: targetPrototype.id });
+      targetPrototype = null;
+    } else if (result.conversationId && result.conversationId !== targetPrototype.linkedConversationId) {
+      const linked = await store.updatePrototype(targetPrototype.id, {
+        linkedConversationId: result.conversationId
+      });
+      if (linked) {
+        targetPrototype = linked;
+        broadcast({ type: "prototype:updated", prototype: linked });
+      }
+    }
+  } else if (editedSelectedPrototype && !result.dispatched) {
+    const reverted = await store.updatePrototype(editedSelectedPrototype.id, {
+      generationStatus: "ready",
+      generationLabel: undefined
+    });
+    if (reverted) broadcast({ type: "prototype:updated", prototype: reverted });
+  }
+
+  return c.json({ ...result, prototype: targetPrototype }, result.dispatched ? 200 : 409);
 });
 
 // Deterministic zero-token Impeccable anti-slop scan (`detect.mjs --json`)
@@ -1163,7 +1257,7 @@ app.post("/api/prototypes/:id/impeccable-scan", async (c) => {
   return c.json(scan);
 });
 
-// Receive live snapshot from the Canvas iframe bridge (called by canvas-ui in response to SSE prototype:snapshot-request)
+// Receive live snapshot from the Canvas iframe bridge
 app.post("/api/snapshots/:requestId", async (c) => {
   const requestId = c.req.param("requestId");
   const body = await c.req.json();
@@ -1183,7 +1277,6 @@ app.post("/api/snapshots/:requestId", async (c) => {
   return c.json(res, res.ok ? 200 : 404);
 });
 
-// Synchronous/direct snapshot capture endpoint (used by MCP stdio or UI inspection)
 app.post("/api/prototypes/:id/snapshot", async (c) => {
   const id = c.req.param("id");
   const body = await c.req.json().catch(() => ({}));
@@ -1205,7 +1298,6 @@ app.post("/api/prototypes/:id/snapshot", async (c) => {
   }
 });
 
-// Trigger a visual review of a frame by Antigravity (captures live JPEG + DOM health + dispatches)
 app.post("/api/prototypes/:id/visual-review", async (c) => {
   const id = c.req.param("id");
   const body = await c.req.json().catch(() => ({}));
@@ -1248,7 +1340,6 @@ app.post("/api/prototypes/:id/visual-review", async (c) => {
   }
 });
 
-// Dispatch an Impeccable skill command (`/audit`, `/critique`, `/polish`, `/variants`, etc.)
 app.post("/api/impeccable/run", async (c) => {
   const body = await c.req.json();
   const parsed = ImpeccableRunInputSchema.safeParse(body);
@@ -1259,7 +1350,7 @@ app.post("/api/impeccable/run", async (c) => {
   return c.json(result, result.dispatched ? 200 : 409);
 });
 
-// Server-Sent Events (SSE) realtime stream — works seamlessly over Antigravity's plugin:// protocol
+// Server-Sent Events (SSE) realtime stream
 app.get("/api/events", async () => {
   const encoder = new TextEncoder();
   let cleanup: (() => void) | null = null;
@@ -1321,7 +1412,7 @@ app.get("/api/events", async () => {
   });
 });
 
-// Native WebSocket endpoint (@hono/node-server built-in WS support)
+// Native WebSocket endpoint
 app.get(
   "/ws",
   upgradeWebSocket(() => ({
@@ -1350,14 +1441,121 @@ app.get(
   }))
 );
 
+// Curated Global Design Reference Library API (URL -> Section Vault)
+app.get("/api/references", async (c) => {
+  const [entries, config] = await Promise.all([
+    references.listReferences(),
+    references.readConfig()
+  ]);
+  return c.json({
+    rootDir: references.rootDir.replace(/\\/g, "/"),
+    total: entries.length,
+    useCuratedReferences: config.useCuratedReferences,
+    references: entries
+  });
+});
+
+app.get("/api/references/config", async (c) => {
+  return c.json(await references.readConfig());
+});
+
+app.patch("/api/references/config", async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const next = await references.updateConfig({
+    useCuratedReferences:
+      typeof body?.useCuratedReferences === "boolean" ? body.useCuratedReferences : undefined
+  });
+  broadcast({ type: "references:updated", timestamp: Date.now() });
+  return c.json(next);
+});
+
+app.post("/api/references/extract", async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const parsed = ExtractUrlInputSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.flatten() }, 400);
+  }
+  try {
+    const extraction = await references.extractFromUrl(parsed.data);
+    return c.json({ ok: true, extraction });
+  } catch (err) {
+    return c.json(
+      { ok: false, error: err instanceof Error ? err.message : String(err) },
+      500
+    );
+  }
+});
+
+app.post("/api/references/save", async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const parsed = SaveReferenceInputSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.flatten() }, 400);
+  }
+  try {
+    const entry = await references.saveFromExtraction(parsed.data);
+    broadcast({ type: "references:updated", timestamp: Date.now() });
+    return c.json({ ok: true, reference: entry }, 201);
+  } catch (err) {
+    return c.json(
+      { ok: false, error: err instanceof Error ? err.message : String(err) },
+      400
+    );
+  }
+});
+
+app.post("/api/references/search", async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const parsed = SearchReferencesInputSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.flatten() }, 400);
+  }
+  const matches = await references.searchReferences(parsed.data);
+  return c.json({ ok: true, references: matches });
+});
+
+app.get("/api/references/staging/:extractionId/:fileName", async (c) => {
+  const extractionId = path.basename(c.req.param("extractionId"));
+  const fileName = path.basename(c.req.param("fileName"));
+  const imgPath = path.join(references.stagingDir, extractionId, fileName);
+  if (!fs.existsSync(imgPath)) return c.json({ error: "Captura temporal no encontrada" }, 404);
+  const data = await fs.promises.readFile(imgPath);
+  return c.body(data, 200, {
+    "Content-Type": "image/jpeg",
+    "Cache-Control": "no-store"
+  });
+});
+
+app.get("/api/references/:id/image", async (c) => {
+  const id = c.req.param("id");
+  const variant = c.req.query("variant") === "mobile" ? "mobile" : "desktop";
+  const entry = await references.getReference(id);
+  if (!entry) return c.json({ error: "Referencia no encontrada" }, 404);
+  const imgPath = variant === "mobile" && entry.mobileImagePath ? entry.mobileImagePath : entry.desktopImagePath;
+  if (!fs.existsSync(imgPath)) return c.json({ error: "Imagen no encontrada" }, 404);
+  const data = await fs.promises.readFile(imgPath);
+  return c.body(data, 200, {
+    "Content-Type": "image/jpeg",
+    "Cache-Control": "public, max-age=3600"
+  });
+});
+
+app.delete("/api/references/:id", async (c) => {
+  const id = c.req.param("id");
+  const ok = await references.deleteReference(id);
+  if (!ok) return c.json({ error: "Referencia no encontrada" }, 404);
+  broadcast({ type: "references:updated", timestamp: Date.now() });
+  return c.json({ ok: true });
+});
+
 // Same-origin prototype preview & DOM bridge injection
 registerPreviewRoutes(app, store, bridgeDistPath);
 
-// Unified MCP Streamable HTTP endpoint (/mcp) via @modelcontextprotocol/hono
+// Unified MCP Streamable HTTP endpoint (/mcp)
 const mcpSubApp = createMcpSubApp(store, broadcast, snapshots, agents);
 app.route("/mcp", mcpSubApp);
 
-// Serve built Canvas UI static assets independent of process.cwd() (critical when launched as an Antigravity Sidecar)
+// Serve built Canvas UI static assets
 const UI_MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
@@ -1397,7 +1595,6 @@ if (fs.existsSync(uiDistDir)) {
       }
     }
 
-    // Never return index.html for missing JS/CSS/asset files
     if (reqPath.startsWith("/assets/") || path.extname(reqPath)) {
       return c.text(`Asset not found: ${reqPath}`, 404);
     }
@@ -1410,10 +1607,8 @@ if (fs.existsSync(uiDistDir)) {
   });
 }
 
-// Start Chokidar v6 hot-reload watcher (prototypes + canvas-ui bundle)
 startPrototypeWatcher(store, broadcast, uiDistDir, agents);
 
-// Start Hono Node server with native WebSocket server
 const wss = new WebSocketServer({ noServer: true });
 serve(
   {

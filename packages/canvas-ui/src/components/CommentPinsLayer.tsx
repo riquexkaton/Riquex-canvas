@@ -4,19 +4,34 @@ import { useShallow } from "zustand/react/shallow";
 import { useCanvasStore } from "../store/canvasStore";
 
 export function CommentPinsLayer() {
-  const { allComments, showPins, selectedCommentId, setSelectedCommentId } =
-    useCanvasStore(
-      useShallow((s) => ({
-        allComments: s.comments,
-        showPins: s.showPins,
-        selectedCommentId: s.selectedCommentId,
-        setSelectedCommentId: s.setSelectedCommentId
-      }))
-    );
+  const {
+    allComments,
+    showPins,
+    selectedCommentId,
+    activeConversationId,
+    scopeToActiveConversation,
+    setSelectedCommentId
+  } = useCanvasStore(
+    useShallow((s) => ({
+      allComments: s.comments,
+      showPins: s.showPins,
+      selectedCommentId: s.selectedCommentId,
+      activeConversationId: s.activeConversationId,
+      scopeToActiveConversation: s.scopeToActiveConversation,
+      setSelectedCommentId: s.setSelectedCommentId
+    }))
+  );
 
   const freeComments = useMemo(
-    () => allComments.filter((c) => c.anchorType === "canvas"),
-    [allComments]
+    () =>
+      allComments.filter((c) => {
+        if (c.anchorType !== "canvas") return false;
+        if (scopeToActiveConversation && activeConversationId) {
+          return c.linkedConversationId === activeConversationId;
+        }
+        return true;
+      }),
+    [allComments, scopeToActiveConversation, activeConversationId]
   );
 
   if (!showPins || freeComments.length === 0) return null;

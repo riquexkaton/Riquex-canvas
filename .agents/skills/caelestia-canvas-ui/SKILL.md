@@ -13,7 +13,7 @@ Esta skill define el lenguaje visual obligatorio para **toda la interfaz de la e
 
 - **Sistema:** Caelestia Shell — Material 3 Expressive en modo oscuro tonal dinámico.
 - **Carácter:** Silencioso, táctil, monocromático-dinámico y sin ruido visual. El protagonismo pertenece siempre a los prototipos del canvas, nunca al cromo de la herramienta.
-- **Elevación tonal sin bordes (*Borderless-first*):** las jerarquías de contenedores, popovers, selectores y modales se separan por salto tonal (`--cs-canvas` → `--cs-shell` → `--cs-surface` → `--cs-surface-high` → `--cs-surface-highest`) y sombra ambiental sutil, **NO** con bordes perimetrales `1px`.
+- **Elevación tonal plana sin bordes ni sombras (*Flat Borderless-first*):** las jerarquías de contenedores, popovers, selectores y modales se separan únicamente por salto tonal (`--cs-canvas` → `--cs-shell` → `--cs-surface` → `--cs-surface-high` → `--cs-surface-highest`), **sin bordes perimetrales `1px` y sin sombras (`shadow-*`)**.
 
 ## 2. Motor de Color OKLCH Dinámico (`--cs-*`)
 
@@ -51,7 +51,7 @@ Todos los colores derivan dinámicamente de `--cs-hue` (0–360°) y `--cs-chrom
 - **Superelipses obligatorias:** aplica `.os-squircle` (`corner-shape: squircle`) en modales, popovers, tarjetas, tabs y botones rectangulares.
 - **Radios estandarizados:**
   - Modales: `rounded-[28px]`, `bg-[var(--cs-shell)]`, `p-5`, **sin borde exterior**.
-  - Popovers y selectores (`WorkflowSelect`, `DesignSystemSelect`, `SkillSelect`, menú Impeccable): `rounded-[22px]`, `bg-[var(--cs-shell)]`, `p-1.5`–`p-2`, sombra ambiental suave `shadow-[0_14px_36px_rgba(0,0,0,0.45)]`, **sin borde exterior**.
+  - Popovers y selectores (`WorkflowSelect`, `DesignSystemSelect`, `SkillSelect`, menú Impeccable): `rounded-[22px]`, `bg-[var(--cs-surface-high)]` (un escalón tonal por encima del `BottomPromptBar` `--cs-shell` y su input `--cs-surface` para separarse limpiamente sin fundirse), `p-1.5`–`p-2`, **sin borde exterior ni sombras**, con hover/activo en `--cs-surface-highest` o `--cs-secondary-container`.
   - Contenedores internos / grupos: `rounded-[16px]`–`rounded-[20px]`.
   - Ítems de lista y tabs segmentados: `rounded-[11px]`–`rounded-[14px]`; tabs con icono + texto, activo en `bg-[var(--cs-primary)] text-[var(--cs-on-primary)]`.
   - Pills, botones de acción e iconos circulares: `rounded-full`.

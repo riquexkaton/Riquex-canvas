@@ -2,17 +2,11 @@ import { useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { AppWindow, Check, Columns3, Sparkles, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
-import type {
-  DesignWorkflowId,
-  PrototypeMeta,
-  ViewportPreset,
-  WorkflowClassification
-} from "@riquex/shared";
+import type { PrototypeMeta, ViewportPreset } from "@riquex/shared";
 import { useCanvasStore } from "../store/canvasStore";
 import { apiFetch } from "../lib/api";
 import { M3_EASE_EFFECTS, M3_SPRING_FAST, M3_SPRING_SPATIAL } from "../lib/motion";
 import { getVisibleDesignSkills, SkillSelect } from "./SkillSelect";
-import { WORKFLOW_FALLBACK_LIST, WorkflowSelect } from "./WorkflowSelect";
 import { DesignSystemSelect } from "./DesignSystemSelect";
 
 interface NewPrototypeModalProps {
@@ -27,39 +21,32 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
   const {
     activeConversationId,
     designSkills,
-    workflows,
     designSystems,
     activeSkillId,
-    activeWorkflowId,
-    defaultWorkflowId,
-    useMobbinPatterns,
     defaultSkillId,
     activeDesignSystemId,
+    pinnedReferenceIds,
     upsertPrototype,
     requestFocusPrototype,
-    setTopDrawerTab,
+    setSettingsOpen,
     showToast
   } = useCanvasStore(
     useShallow((s) => ({
       activeConversationId: s.activeConversationId,
       designSkills: s.designSkills,
-      workflows: s.workflows,
       designSystems: s.designSystems,
       activeSkillId: s.activeSkillId,
-      activeWorkflowId: s.activeWorkflowId,
-      defaultWorkflowId: s.defaultWorkflowId,
-      useMobbinPatterns: s.useMobbinPatterns,
       defaultSkillId: s.defaultSkillId,
       activeDesignSystemId: s.activeDesignSystemId,
+      pinnedReferenceIds: s.pinnedReferenceIds,
       upsertPrototype: s.upsertPrototype,
       requestFocusPrototype: s.requestFocusPrototype,
-      setTopDrawerTab: s.setTopDrawerTab,
+      setSettingsOpen: s.setSettingsOpen,
       showToast: s.showToast
     }))
   );
 
   const visibleSkills = useMemo(() => getVisibleDesignSkills(designSkills), [designSkills]);
-  const workflowList = workflows.length > 0 ? workflows : WORKFLOW_FALLBACK_LIST;
 
   const [modalMode, setModalMode] = useState<ModalMode>(
     activeConversationId ? "ai" : "blank"
@@ -68,13 +55,7 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
   const [description, setDescription] = useState("");
   const [brief, setBrief] = useState("");
   const [viewport, setViewport] = useState<Exclude<ViewportPreset, "custom">>("desktop");
-  const [viewportTouched, setViewportTouched] = useState(false);
   const [linkToChat, setLinkToChat] = useState(Boolean(activeConversationId));
-  const [selectedWorkflowId, setSelectedWorkflowId] = useState<DesignWorkflowId | null>(
-    activeWorkflowId ?? defaultWorkflowId
-  );
-  const [mobbinEnabled, setMobbinEnabled] = useState(useMobbinPatterns);
-  const [autoPreview, setAutoPreview] = useState<WorkflowClassification | null>(null);
   const [selectedSkillId, setSelectedSkillId] = useState<string | null>(
     activeSkillId ?? defaultSkillId
   );
@@ -89,10 +70,6 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
     if (!open) return;
     const initial = activeSkillId ?? defaultSkillId ?? null;
     setSelectedSkillId(initial);
-    setSelectedWorkflowId(activeWorkflowId);
-    setMobbinEnabled(useMobbinPatterns);
-    setAutoPreview(null);
-    setViewportTouched(false);
     setSelectedDesignSystemId(activeDesignSystemId);
     setModalMode(activeConversationId ? "ai" : "blank");
     setLinkToChat(Boolean(activeConversationId));
@@ -107,55 +84,10 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
     open,
     activeConversationId,
     activeSkillId,
-    activeWorkflowId,
-    useMobbinPatterns,
     defaultSkillId,
     activeDesignSystemId,
     visibleSkills
   ]);
-
-  // Live Auto workflow classification while typing the brief
-  useEffect(() => {
-    if (!open || modalMode !== "ai" || compareMode || selectedWorkflowId !== "auto") {
-      setAutoPreview(null);
-      return;
-    }
-    const trimmed = brief.trim();
-    if (trimmed.length < 6) {
-      setAutoPreview(null);
-      return;
-    }
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      void apiFetch("api/workflows/preview", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: trimmed, viewport: viewportTouched ? viewport : undefined })
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data: WorkflowClassification | null) => {
-          if (!cancelled && data) {
-            setAutoPreview(data);
-            if (!viewportTouched && data.recommendedViewport) {
-              setViewport(data.recommendedViewport);
-            }
-          }
-        })
-        .catch(() => {});
-    }, 220);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [open, modalMode, compareMode, selectedWorkflowId, brief, viewport, viewportTouched]);
-
-  const activeWorkflowObj = useMemo(
-    () =>
-      selectedWorkflowId
-        ? workflowList.find((w) => w.id === selectedWorkflowId) ?? null
-        : null,
-    [workflowList, selectedWorkflowId]
-  );
 
   const toggleCompareSkill = (id: string | null) => {
     setCompareSkillIds((prev) => {
@@ -184,12 +116,7 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
       }
       setCreating(true);
       try {
-        const useWorkflow = !compareMode && Boolean(selectedWorkflowId);
-        const skillIds = compareMode
-          ? compareSkillIds
-          : useWorkflow
-            ? []
-            : [selectedSkillId];
+        const skillIds = compareMode ? compareSkillIds : [selectedSkillId];
         const res = await apiFetch("api/prototypes/generate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -200,10 +127,9 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
             x: initialPos?.x,
             y: initialPos?.y,
             conversationId: activeConversationId,
-            workflowId: useWorkflow ? selectedWorkflowId : null,
-            useMobbinPatterns: useWorkflow ? mobbinEnabled : false,
             skillIds,
-            designSystemId: selectedDesignSystemId
+            designSystemId: selectedDesignSystemId,
+            pinnedReferenceIds
           })
         });
         const data = await res.json().catch(() => ({}));
@@ -221,9 +147,7 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
           showToast(
             compareMode && skillIds.length > 1
               ? `Comparativa con ${skillIds.length} skills enviada a Antigravity`
-              : data.workflow?.shortLabel
-                ? `Flujo "${data.workflow.shortLabel}" enviado a Antigravity`
-                : "Diseño enviado a Antigravity",
+              : "Diseño enviado a Antigravity",
             "success"
           );
           onClose();
@@ -309,9 +233,8 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.94, y: 8 }}
             transition={M3_SPRING_SPATIAL}
-            className="os-squircle w-full max-w-md overflow-hidden rounded-[28px] bg-[var(--cs-shell)] p-5 shadow-2xl"
+            className="os-squircle w-full max-w-md overflow-hidden rounded-[28px] bg-[var(--cs-shell)] p-5"
           >
-            {/* Header */}
             <div className="mb-3.5 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--cs-surface)] text-[var(--cs-primary)]">
@@ -332,7 +255,6 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
               </button>
             </div>
 
-            {/* Mode Segmented Pill */}
             <div className="mb-4 grid grid-cols-2 gap-1 rounded-full bg-[var(--cs-surface)] p-1">
               {(
                 [
@@ -368,7 +290,6 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
             <form onSubmit={handleSubmit} className="space-y-3.5">
               {modalMode === "ai" ? (
                 <>
-                  {/* Brief + Optional Title */}
                   <div className="flex flex-col gap-1">
                     <div className="os-squircle rounded-t-[18px] rounded-b-[6px] bg-[var(--cs-surface)] px-3.5 py-2.5">
                       <label className="mb-1 block text-[10.5px] font-medium text-[var(--cs-ink-2)]">
@@ -386,7 +307,7 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
                             void handleSubmit(e);
                           }
                         }}
-                        placeholder="Ej. Landing editorial para una cafetería de especialidad en Tokio, estética cálida y minimalista…"
+                        placeholder="Ej. Portafolio minimalista para un arquitecto de sistemas, estética editorial…"
                         className="w-full resize-none bg-transparent text-[12.5px] leading-relaxed text-[var(--cs-ink)] placeholder-[var(--cs-ink-3)] outline-none"
                       />
                     </div>
@@ -402,15 +323,10 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
                     </div>
                   </div>
 
-                  {/* Workflow / Skill Selector or Multi-Skill Comparison */}
                   <div>
                     <div className="mb-1.5 flex items-center justify-between px-1">
                       <span className="text-[11px] font-medium text-[var(--cs-ink-2)]">
-                        {compareMode
-                          ? "Comparar skills"
-                          : selectedWorkflowId
-                            ? "Flujo de trabajo"
-                            : "Skill de diseño (manual)"}
+                        {compareMode ? "Comparar skills" : "Skill de diseño"}
                       </span>
                       <button
                         type="button"
@@ -427,38 +343,15 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
                     </div>
 
                     {!compareMode ? (
-                      <>
-                        <WorkflowSelect
-                          workflowId={selectedWorkflowId}
-                          skillId={selectedSkillId}
-                          useMobbinPatterns={mobbinEnabled}
-                          autoPreviewLabel={autoPreview?.shortLabel ?? null}
-                          onSelectWorkflow={(wfId) => {
-                            setSelectedWorkflowId(wfId);
-                            const found = workflowList.find((w) => w.id === wfId);
-                            if (found?.recommendedViewport) {
-                              setViewport(found.recommendedViewport);
-                            }
-                          }}
-                          onSelectManualSkill={(sId) => {
-                            setSelectedWorkflowId(null);
-                            setSelectedSkillId(sId);
-                          }}
-                          onToggleMobbin={setMobbinEnabled}
-                          placement="bottom-start"
-                          onOpenManage={() => {
-                            onClose();
-                            setTopDrawerTab("canvas");
-                          }}
-                        />
-                        {activeWorkflowObj && (
-                          <p className="mt-1.5 truncate px-1 text-[10px] text-[var(--cs-ink-3)]">
-                            {selectedWorkflowId === "auto" && autoPreview
-                              ? `Detectado: ${autoPreview.workflowName} · ${autoPreview.reason}`
-                              : activeWorkflowObj.recipeSummary}
-                          </p>
-                        )}
-                      </>
+                      <SkillSelect
+                        value={selectedSkillId}
+                        onChange={setSelectedSkillId}
+                        placement="bottom-start"
+                        onOpenManage={() => {
+                          onClose();
+                          setSettingsOpen(true, "skills");
+                        }}
+                      />
                     ) : (
                       <div className="os-squircle flex flex-col gap-1 rounded-[18px] bg-[var(--cs-surface)] p-2">
                         {visibleSkills.map((skill) => {
@@ -520,7 +413,6 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
                     )}
                   </div>
 
-                  {/* Design System Selector */}
                   <div>
                     <span className="mb-1.5 block px-1 text-[11px] font-medium text-[var(--cs-ink-2)]">
                       Design System (opcional)
@@ -535,7 +427,6 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
                 </>
               ) : (
                 <>
-                  {/* Segmented M3 Input Group */}
                   <div className="flex flex-col gap-1">
                     <div className="os-squircle rounded-t-[18px] rounded-b-[6px] bg-[var(--cs-surface)] px-3.5 py-2.5">
                       <label className="mb-1 block text-[10.5px] font-medium text-[var(--cs-ink-2)]">
@@ -576,14 +467,13 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
                       placement="bottom-start"
                       onOpenManage={() => {
                         onClose();
-                        setTopDrawerTab("canvas");
+                        setSettingsOpen(true, "skills");
                       }}
                     />
                   </div>
                 </>
               )}
 
-              {/* M3 Pill Segmented Viewport Selector */}
               <div>
                 <span className="mb-1.5 block px-1 text-[11px] font-medium text-[var(--cs-ink-2)]">
                   Viewport inicial
@@ -595,10 +485,7 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
                       <button
                         key={v}
                         type="button"
-                        onClick={() => {
-                          setViewportTouched(true);
-                          setViewport(v);
-                        }}
+                        onClick={() => setViewport(v)}
                         className={`relative rounded-full py-1.5 text-[11.5px] font-medium capitalize transition-colors ${
                           active
                             ? "text-[var(--cs-on-primary)]"
@@ -619,7 +506,6 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
                 </div>
               </div>
 
-              {/* M3 Switch Row (only in blank mode) */}
               {modalMode === "blank" && activeConversationId && (
                 <div className="os-squircle flex items-center justify-between rounded-[18px] bg-[var(--cs-surface)] px-3.5 py-2.5">
                   <span className="text-[12px] font-medium text-[var(--cs-ink)]">
@@ -645,7 +531,6 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
                 </div>
               )}
 
-              {/* M3 Pill Actions */}
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -670,9 +555,7 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
                     : modalMode === "ai"
                       ? compareMode && compareSkillIds.length > 1
                         ? `Comparar (${compareSkillIds.length} frames)`
-                        : selectedWorkflowId === "explore-3x"
-                          ? "Explorar (3 direcciones)"
-                          : "Crear y diseñar"
+                        : "Crear y diseñar"
                       : "Crear en Canvas"}
                 </motion.button>
               </div>

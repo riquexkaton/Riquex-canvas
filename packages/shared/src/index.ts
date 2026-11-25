@@ -212,91 +212,7 @@ export const CreateDesignSystemInputSchema = z.object({
 });
 export type CreateDesignSystemInput = z.infer<typeof CreateDesignSystemInputSchema>;
 
-// ── Design Workflows & Anti-Slop ──
-
-export const ConcreteWorkflowIdSchema = z.enum([
-  "web-app",
-  "mobile-app",
-  "landing",
-  "editorial",
-  "explore-3x"
-]);
-export type ConcreteWorkflowId = z.infer<typeof ConcreteWorkflowIdSchema>;
-
-export const DesignWorkflowIdSchema = z.enum([
-  "auto",
-  "web-app",
-  "mobile-app",
-  "landing",
-  "editorial",
-  "explore-3x"
-]);
-export type DesignWorkflowId = z.infer<typeof DesignWorkflowIdSchema>;
-
-export const DesignWorkflowDescriptorSchema = z.object({
-  id: DesignWorkflowIdSchema,
-  name: z.string(),
-  shortLabel: z.string(),
-  description: z.string(),
-  recipeSummary: z.string(),
-  recommendedViewport: z.enum(["desktop", "tablet", "mobile"]).nullable().default(null),
-  primarySkillId: z.string().nullable().default(null),
-  primarySkillName: z.string().nullable().default(null),
-  primarySkillInstalled: z.boolean().default(true),
-  primaryReferenceRelPath: z.string().nullable().default(null),
-  secondarySkillId: z.string().nullable().default(null),
-  secondarySkillName: z.string().nullable().default(null),
-  secondarySkillInstalled: z.boolean().default(true),
-  supportsMobbin: z.boolean().default(false),
-  frameCount: z.number().int().min(1).max(3).default(1),
-  missingSkillIds: z.array(z.string()).default([])
-});
-export type DesignWorkflowDescriptor = z.infer<typeof DesignWorkflowDescriptorSchema>;
-
-export const WorkflowsConfigSchema = z.object({
-  defaultWorkflowId: DesignWorkflowIdSchema.default("auto"),
-  useMobbinPatterns: z.boolean().default(false)
-});
-export type WorkflowsConfig = z.infer<typeof WorkflowsConfigSchema>;
-
-export const WorkflowsResponseSchema = z.object({
-  workflows: z.array(DesignWorkflowDescriptorSchema),
-  defaultWorkflowId: DesignWorkflowIdSchema,
-  useMobbinPatterns: z.boolean().default(false)
-});
-export type WorkflowsResponse = z.infer<typeof WorkflowsResponseSchema>;
-
-export const WorkflowClassificationSchema = z.object({
-  workflowId: ConcreteWorkflowIdSchema,
-  workflowName: z.string(),
-  shortLabel: z.string(),
-  confidence: z.enum(["high", "medium", "low"]),
-  reason: z.string(),
-  recommendedViewport: z.enum(["desktop", "tablet", "mobile"])
-});
-export type WorkflowClassification = z.infer<typeof WorkflowClassificationSchema>;
-
-export const AntiSlopSeveritySchema = z.enum(["P0", "P1", "P2"]);
-export type AntiSlopSeverity = z.infer<typeof AntiSlopSeveritySchema>;
-
-export const AntiSlopFindingSchema = z.object({
-  id: z.string(),
-  severity: AntiSlopSeveritySchema,
-  category: z.enum(["visual", "copy", "layout", "platform"]),
-  name: z.string(),
-  description: z.string(),
-  line: z.number().optional(),
-  snippet: z.string().optional()
-});
-export type AntiSlopFinding = z.infer<typeof AntiSlopFindingSchema>;
-
-export const AntiSlopReportSchema = z.object({
-  score: z.number().min(0).max(100),
-  p0Count: z.number().int().min(0),
-  p1Count: z.number().int().min(0),
-  findings: z.array(AntiSlopFindingSchema).default([])
-});
-export type AntiSlopReport = z.infer<typeof AntiSlopReportSchema>;
+// ── Responsive Audits & Prototype Health ──
 
 export const ResponsiveViewportKeySchema = z.enum(["mobile", "compact720", "wide"]);
 export type ResponsiveViewportKey = z.infer<typeof ResponsiveViewportKeySchema>;
@@ -332,17 +248,6 @@ export const ApplyDesignSystemInputSchema = z.object({
 });
 export type ApplyDesignSystemInput = z.infer<typeof ApplyDesignSystemInputSchema>;
 
-export const SkillCatalogItemSchema = z.object({
-  id: z.string().min(1),
-  name: z.string().min(1),
-  tagline: z.string(),
-  packageSpec: z.string().min(1),
-  skillFlag: z.string().optional(),
-  repoUrl: z.string().optional(),
-  installed: z.boolean().default(false)
-});
-export type SkillCatalogItem = z.infer<typeof SkillCatalogItemSchema>;
-
 export const SkillsConfigSchema = z.object({
   defaultSkillId: z.string().nullable().default("impeccable"),
   pinnedSkillIds: z.array(z.string()).default([]),
@@ -354,10 +259,17 @@ export const SkillsResponseSchema = z.object({
   skills: z.array(DesignSkillDescriptorSchema),
   defaultSkillId: z.string().nullable(),
   pinnedSkillIds: z.array(z.string()).default([]),
-  hiddenSkillIds: z.array(z.string()).default([]),
-  catalog: z.array(SkillCatalogItemSchema)
+  hiddenSkillIds: z.array(z.string()).default([])
 });
 export type SkillsResponse = z.infer<typeof SkillsResponseSchema>;
+
+export const ReferencesConfigSchema = z.object({
+  useCuratedReferences: z.boolean().default(false)
+});
+export type ReferencesConfig = z.infer<typeof ReferencesConfigSchema>;
+
+export const PrototypeGenerationStatusSchema = z.enum(["generating", "ready", "error"]);
+export type PrototypeGenerationStatus = z.infer<typeof PrototypeGenerationStatusSchema>;
 
 export const PrototypeMetaSchema = z.object({
   id: z.string().min(1),
@@ -369,10 +281,11 @@ export const PrototypeMetaSchema = z.object({
   height: z.number().min(200),
   viewport: ViewportPresetSchema.default("desktop"),
   linkedConversationId: z.string().nullable().default(null),
-  workflowId: ConcreteWorkflowIdSchema.nullable().optional(),
   designSkill: DesignSkillRefSchema.nullable().optional(),
   designSystem: DesignSystemRefSchema.nullable().optional(),
   lastAudit: PrototypeAuditSummarySchema.nullable().optional(),
+  generationStatus: PrototypeGenerationStatusSchema.default("ready"),
+  generationLabel: z.string().optional(),
   createdAt: z.string(),
   updatedAt: z.string()
 });
@@ -464,9 +377,10 @@ export const CreatePrototypeInputSchema = z.object({
   x: z.number().optional(),
   y: z.number().optional(),
   linkedConversationId: z.string().nullable().optional(),
-  workflowId: ConcreteWorkflowIdSchema.nullable().optional(),
   designSkill: DesignSkillRefSchema.nullable().optional(),
-  designSystem: DesignSystemRefSchema.nullable().optional()
+  designSystem: DesignSystemRefSchema.nullable().optional(),
+  generationStatus: PrototypeGenerationStatusSchema.optional(),
+  generationLabel: z.string().optional()
 });
 export type CreatePrototypeInput = z.infer<typeof CreatePrototypeInputSchema>;
 
@@ -477,10 +391,9 @@ export const GeneratePrototypeInputSchema = z.object({
   x: z.number().optional(),
   y: z.number().optional(),
   conversationId: z.string().nullable().optional(),
-  workflowId: DesignWorkflowIdSchema.nullable().optional(),
-  useMobbinPatterns: z.boolean().optional(),
   skillIds: z.array(z.string().nullable()).default([]),
-  designSystemId: z.string().nullable().optional()
+  designSystemId: z.string().nullable().optional(),
+  pinnedReferenceIds: z.array(z.string()).optional()
 });
 export type GeneratePrototypeInput = z.infer<typeof GeneratePrototypeInputSchema>;
 
@@ -492,30 +405,6 @@ export const RedesignPrototypeInputSchema = z.object({
   duplicate: z.boolean().default(true)
 });
 export type RedesignPrototypeInput = z.infer<typeof RedesignPrototypeInputSchema>;
-
-// ── Deterministic Task Complexity & Model Tier Routing ──
-
-export const ExecutionTierSchema = z.enum(["light", "standard", "heavy"]);
-export type ExecutionTier = z.infer<typeof ExecutionTierSchema>;
-
-export const RecommendedSubagentModelSchema = z.enum([
-  "flash_lite",
-  "flash",
-  "inherit",
-  "pro"
-]);
-export type RecommendedSubagentModel = z.infer<typeof RecommendedSubagentModelSchema>;
-
-export const ComplexityClassificationSchema = z.object({
-  tier: ExecutionTierSchema,
-  recommendedModel: RecommendedSubagentModelSchema,
-  modelLabel: z.string(),
-  skipSnapshot: z.boolean().default(false),
-  includeSkillDigest: z.boolean().default(true),
-  useMultiAgent: z.boolean().default(false),
-  reason: z.string()
-});
-export type ComplexityClassification = z.infer<typeof ComplexityClassificationSchema>;
 
 // ── Live Multi-Agent Canvas Presence & Cursors ──
 
@@ -609,7 +498,6 @@ export const ClarificationSessionSchema = z.object({
   targetId: z.string().nullable().optional(),
   conversationId: z.string().nullable().default(null),
   originalPrompt: z.string().optional(),
-  workflowId: ConcreteWorkflowIdSchema.nullable().optional(),
   designSkillId: z.string().nullable().optional(),
   designSystemId: z.string().nullable().optional(),
   questions: z.array(ClarificationQuestionSchema).min(1).max(6),
@@ -627,7 +515,6 @@ export const CreateClarificationInputSchema = z.object({
   targetId: z.string().nullable().optional(),
   conversationId: z.string().nullable().optional(),
   originalPrompt: z.string().optional(),
-  workflowId: ConcreteWorkflowIdSchema.nullable().optional(),
   designSkillId: z.string().nullable().optional(),
   designSystemId: z.string().nullable().optional(),
   questions: z.array(ClarificationQuestionSchema).min(1).max(6)
@@ -671,13 +558,15 @@ export type WsEvent =
       type: "prototype:snapshot-request";
       requestId: string;
       prototypeId: string;
+      width?: number;
+      height?: number;
       maxWidth?: number;
       quality?: number;
       extraViewports?: VirtualViewportSpec[];
     }
   | { type: "prototype:review-state"; prototypeId: string; reviewing: boolean; label?: string }
   | { type: "skills:updated"; timestamp: number }
-  | { type: "workflows:updated"; timestamp: number }
+  | { type: "references:updated"; timestamp: number }
   | { type: "design-systems:updated"; timestamp: number }
   | { type: "ui:reload"; timestamp: number };
 
@@ -804,7 +693,6 @@ export const PrototypeSnapshotResultSchema = z.object({
       })
     )
     .default([]),
-  antiSlopReport: AntiSlopReportSchema.optional(),
   mustFixBeforeFinish: z.boolean().default(false),
   blockingReasons: z.array(z.string()).default([]),
   capturedAt: z.string()
@@ -813,7 +701,7 @@ export type PrototypeSnapshotResult = z.infer<typeof PrototypeSnapshotResultSche
 
 export type CanvasMode = "move" | "interact" | "pick" | "free-pin";
 
-// ── Impeccable Skill Integration (v3.6.0) ──
+// ── Impeccable Skill Integration ──
 
 export const ImpeccableCommandSchema = z.enum([
   "audit",
@@ -1056,3 +944,199 @@ export const ImpeccableRunInputSchema = z.object({
   findings: z.array(ImpeccableFindingSchema).optional()
 });
 export type ImpeccableRunInput = z.infer<typeof ImpeccableRunInputSchema>;
+
+// ── Curated Design Reference Library (URL Extraction -> Global Pattern Vault) ──
+
+export const ReferenceCategorySchema = z.enum([
+  "hero",
+  "navbar",
+  "feature-band",
+  "bento",
+  "editorial-index",
+  "pricing",
+  "social-proof",
+  "cta",
+  "footer",
+  "dashboard-shell",
+  "data-table",
+  "card-system",
+  "interactive-widget",
+  "full-page",
+  "other"
+]);
+export type ReferenceCategory = z.infer<typeof ReferenceCategorySchema>;
+
+export const ReferenceRegisterSchema = z.enum(["brand", "product"]);
+export type ReferenceRegister = z.infer<typeof ReferenceRegisterSchema>;
+
+export const ReferenceToneSchema = z.enum(["light", "dark", "tinted"]);
+export type ReferenceTone = z.infer<typeof ReferenceToneSchema>;
+
+export const ReferenceDensitySchema = z.enum(["airy", "balanced", "dense"]);
+export type ReferenceDensity = z.infer<typeof ReferenceDensitySchema>;
+
+export const ReferenceSectionMetricsSchema = z.object({
+  width: z.number().default(0),
+  height: z.number().default(0),
+  paddingY: z.number().default(0),
+  maxWidth: z.string().default("auto"),
+  layoutType: z.enum(["grid", "flex", "block"]).default("block"),
+  gridColumns: z.string().default(""),
+  gap: z.string().default(""),
+  fontFamilies: z.array(z.string()).default([]),
+  headingPx: z.number().nullable().default(null),
+  bodyPx: z.number().nullable().default(null),
+  borderRadius: z.string().default("0px"),
+  backgroundColor: z.string().default(""),
+  textColor: z.string().default(""),
+  accentColor: z.string().default(""),
+  hasMedia: z.boolean().default(false),
+  hasInteractive: z.boolean().default(false)
+});
+export type ReferenceSectionMetrics = z.infer<typeof ReferenceSectionMetricsSchema>;
+
+export const ExtractedSectionCandidateSchema = z.object({
+  sectionId: z.string().min(1),
+  index: z.number().int().min(0),
+  tag: z.string(),
+  selector: z.string(),
+  suggestedCategory: ReferenceCategorySchema,
+  suggestedTitle: z.string(),
+  bbox: z.object({
+    x: z.number(),
+    y: z.number(),
+    width: z.number(),
+    height: z.number()
+  }),
+  desktopImagePath: z.string(),
+  mobileImagePath: z.string().nullable().default(null),
+  metrics: ReferenceSectionMetricsSchema,
+  headingText: z.string().default(""),
+  textSnippet: z.string().default(""),
+  cleanHtmlPreview: z.string().default("")
+});
+export type ExtractedSectionCandidate = z.infer<typeof ExtractedSectionCandidateSchema>;
+
+export const UrlExtractionResultSchema = z.object({
+  extractionId: z.string().min(1),
+  url: z.string().url(),
+  hostname: z.string(),
+  pageTitle: z.string().default(""),
+  pageDescription: z.string().default(""),
+  extractedAt: z.string(),
+  stagingDir: z.string(),
+  fullPageImagePath: z.string().nullable().default(null),
+  fontFamilies: z.array(z.string()).default([]),
+  paletteSummary: z
+    .object({
+      bg: z.string().default(""),
+      text: z.string().default(""),
+      tone: ReferenceToneSchema.default("light")
+    })
+    .default({ bg: "", text: "", tone: "light" }),
+  sections: z.array(ExtractedSectionCandidateSchema).default([])
+});
+export type UrlExtractionResult = z.infer<typeof UrlExtractionResultSchema>;
+
+export const DesignReferenceEntrySchema = z.object({
+  id: z.string().min(1),
+  title: z.string().min(1),
+  sourceUrl: z.string(),
+  sourceHostname: z.string(),
+  category: ReferenceCategorySchema,
+  register: ReferenceRegisterSchema.default("brand"),
+  tone: ReferenceToneSchema.default("light"),
+  density: ReferenceDensitySchema.default("balanced"),
+  industries: z.array(z.string()).default([]),
+  tags: z.array(z.string()).default([]),
+  layoutAnatomy: z.string().min(1),
+  whyItWorks: z.array(z.string()).default([]),
+  avoidCopying: z.array(z.string()).default([]),
+  userNotes: z.string().default(""),
+  metrics: ReferenceSectionMetricsSchema.default({
+    width: 0,
+    height: 0,
+    paddingY: 0,
+    maxWidth: "auto",
+    layoutType: "block",
+    gridColumns: "",
+    gap: "",
+    fontFamilies: [],
+    headingPx: null,
+    bodyPx: null,
+    borderRadius: "0px",
+    backgroundColor: "",
+    textColor: "",
+    accentColor: "",
+    hasMedia: false,
+    hasInteractive: false
+  }),
+  desktopImagePath: z.string().min(1),
+  mobileImagePath: z.string().nullable().default(null),
+  notesFile: z.string().min(1),
+  skeletonHtmlPath: z.string().nullable().default(null),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  usageCount: z.number().int().min(0).default(0),
+  lastUsedAt: z.string().nullable().default(null)
+});
+export type DesignReferenceEntry = z.infer<typeof DesignReferenceEntrySchema>;
+
+export const CuratedReferenceMatchSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  sourceHostname: z.string(),
+  sourceUrl: z.string(),
+  category: ReferenceCategorySchema,
+  register: ReferenceRegisterSchema,
+  tone: ReferenceToneSchema,
+  density: ReferenceDensitySchema,
+  industries: z.array(z.string()),
+  tags: z.array(z.string()),
+  layoutAnatomy: z.string(),
+  whyItWorks: z.array(z.string()),
+  avoidCopying: z.array(z.string()),
+  desktopImagePath: z.string(),
+  notesFile: z.string(),
+  skeletonHtmlPath: z.string().nullable().optional(),
+  matchScore: z.number(),
+  matchReasons: z.array(z.string()).default([])
+});
+export type CuratedReferenceMatch = z.infer<typeof CuratedReferenceMatchSchema>;
+
+export const ExtractUrlInputSchema = z.object({
+  url: z.string().url(),
+  includeMobile: z.boolean().default(false),
+  maxSections: z.number().int().min(1).max(20).default(12),
+  waitMs: z.number().int().min(0).max(10000).default(1200)
+});
+export type ExtractUrlInput = z.infer<typeof ExtractUrlInputSchema>;
+
+export const SaveReferenceInputSchema = z.object({
+  extractionId: z.string().min(1),
+  sectionId: z.string().min(1),
+  title: z.string().min(1),
+  category: ReferenceCategorySchema,
+  register: ReferenceRegisterSchema.default("brand"),
+  tone: ReferenceToneSchema.optional(),
+  density: ReferenceDensitySchema.default("balanced"),
+  industries: z.array(z.string()).default([]),
+  tags: z.array(z.string()).default([]),
+  layoutAnatomy: z.string().min(10),
+  whyItWorks: z.array(z.string().min(3)).min(1).max(6),
+  avoidCopying: z.array(z.string().min(3)).default([]),
+  userNotes: z.string().default(""),
+  skeletonHtml: z.string().optional()
+});
+export type SaveReferenceInput = z.infer<typeof SaveReferenceInputSchema>;
+
+export const SearchReferencesInputSchema = z.object({
+  query: z.string().optional(),
+  category: ReferenceCategorySchema.optional(),
+  register: ReferenceRegisterSchema.optional(),
+  tone: ReferenceToneSchema.optional(),
+  industry: z.string().optional(),
+  tag: z.string().optional(),
+  limit: z.number().int().min(1).max(20).default(6)
+});
+export type SearchReferencesInput = z.infer<typeof SearchReferencesInputSchema>;

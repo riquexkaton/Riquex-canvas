@@ -2,6 +2,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { Context, Hono } from "hono";
 import { CanvasStore } from "./store.js";
+import { bundleReactAppToIife } from "./reactShell.js";
+
+const tsxBundleCache = new Map<string, { mtimeMs: number; code: string }>();
 
 const MIME_MAP: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -36,6 +39,26 @@ export function registerPreviewRoutes(
   store: CanvasStore,
   bridgeDistPath: string
 ): void {
+  const kitDistDir = path.resolve(path.dirname(bridgeDistPath), "..", "..", "prototype-kit", "dist");
+  const repoRoot = path.resolve(path.dirname(bridgeDistPath), "..", "..", "..");
+
+  // Serve pre-bundled React + UI + Motion + Iconify + Charts ESM kit + local Tailwind v4 browser runtime
+  app.get("/kit/*", async (c) => {
+    const rel = c.req.path.replace(/^\/kit\/?/, "");
+    const target = safeJoin(kitDistDir, rel);
+    if (!target) return c.text("Forbidden", 403);
+    try {
+      const data = await fs.readFile(target);
+      const isImmutable = rel === "tailwind-browser.js" || /^chunk-/.test(rel);
+      return c.body(data, 200, {
+        "Content-Type": getMime(target),
+        "Cache-Control": isImmutable ? "public, max-age=31536000, immutable" : "public, max-age=3600"
+      });
+    } catch {
+      return c.text("Kit module not found. Run pnpm --filter @riquex/prototype-kit build.", 404);
+    }
+  });
+
   // Serve compiled DOM Inspector Bridge script (@medv/finder + @zumer/snapdom)
   app.get("/__bridge/inspector-bridge.js", async (c) => {
     try {
@@ -82,7 +105,7 @@ export function registerPreviewRoutes(
 
   // Same-origin prototype preview with automatic bridge injection
   app.get("/preview/:id/*", async (c) => {
-    return servePrototypeAsset(c, store, c.req.param("id"), c.req.path);
+    return servePrototypeAsset(c, store, c.req.param("id"), c.req.path, repoRoot);
   });
 
   app.get("/preview/:id", async (c) => {
@@ -94,7 +117,8 @@ async function servePrototypeAsset(
   c: Context,
   store: CanvasStore,
   id: string,
-  reqPath: string
+  reqPath: string,
+  repoRoot: string
 ) {
   const protoDir = store.prototypeDir(id);
   const prefix = `/preview/${id}`;
@@ -103,6 +127,35 @@ async function servePrototypeAsset(
 
   const target = safeJoin(protoDir, rel);
   if (!target) return c.text("Forbidden", 403);
+
+  // Live on-the-fly TSX -> single IIFE bundle for React prototypes (works in all webview/proxy sandboxes)
+  if (rel === "app.js") {
+    for (const candidate of ["App.tsx", "App.jsx"]) {
+      const tsxPath = path.join(protoDir, candidate);
+      try {
+        const st = await fs.stat(tsxPath);
+        const cached = tsxBundleCache.get(tsxPath);
+        let code: string;
+        if (cached && cached.mtimeMs === st.mtimeMs) {
+          code = cached.code;
+        } else {
+          code = await bundleReactAppToIife(protoDir, candidate, repoRoot);
+          tsxBundleCache.set(tsxPath, { mtimeMs: st.mtimeMs, code });
+        }
+        return c.body(code, 200, {
+          "Content-Type": "application/javascript; charset=utf-8",
+          "Cache-Control": "no-store"
+        });
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException)?.code === "ENOENT") continue;
+        const msg = err instanceof Error ? err.message : String(err);
+        return c.body(`console.error("TSX bundle error:", ${JSON.stringify(msg)});`, 500, {
+          "Content-Type": "application/javascript; charset=utf-8",
+          "Cache-Control": "no-store"
+        });
+      }
+    }
+  }
 
   try {
     const stat = await fs.stat(target);

@@ -3,19 +3,11 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { spawn } from "node:child_process";
-
-const __skillsDirname = path.dirname(fileURLToPath(import.meta.url));
-const BUNDLED_SKILLS_CANDIDATES = [
-  path.resolve(__skillsDirname, "..", "..", "..", "bundled-skills"),
-  path.resolve(__skillsDirname, "..", "..", "..", "antigravity-plugin", "skills")
-];
 import {
   DesignSkillDescriptor,
   DesignSkillOrigin,
   DesignSkillRef,
   DesignSkillSource,
-  SkillCatalogItem,
   SkillsConfig,
   SkillsConfigSchema,
   SkillsResponse,
@@ -24,112 +16,194 @@ import {
 } from "@riquex/shared";
 import { CanvasStore } from "./store.js";
 
+const __skillsDirname = path.dirname(fileURLToPath(import.meta.url));
+const BUNDLED_SKILLS_CANDIDATES = [
+  path.resolve(__skillsDirname, "..", "..", "..", "bundled-skills"),
+  path.resolve(__skillsDirname, "..", "..", "..", "antigravity-plugin", "skills")
+];
+
 interface CuratedSkillDef {
   id: string;
   name: string;
   tagline: string;
-  packageSpec: string;
-  skillFlag?: string;
-  repoUrl: string;
   matchIds: string[];
 }
 
+// Core 100% oficial: skills populares seleccionables en el Canvas (cero skills inventadas)
 const CURATED_DESIGN_SKILLS: CuratedSkillDef[] = [
   {
     id: "impeccable",
     name: "Impeccable",
-    tagline: "Vocabulario completo de diseño, OKLCH, anti-slop y comandos de pulido.",
-    packageSpec: "pbakaus/impeccable",
-    repoUrl: "https://github.com/pbakaus/impeccable",
+    tagline:
+      "Oficial (pbakaus/impeccable): criterio visual, tipografía, color OKLCH, auditoría anti-slop (detect.mjs) y comandos (/polish, /distill, /critique, /variants).",
     matchIds: ["impeccable"]
   },
   {
-    id: "oil-ui",
-    name: "Oil UI",
-    tagline: "Divergencia de direcciones, sustracción visual e iteración con capturas.",
-    packageSpec: "oil-oil/oil-ui",
-    repoUrl: "https://github.com/oil-oil/oil-ui",
-    matchIds: ["oil-ui", "oilui"]
-  },
-  {
     id: "frontend-design",
-    name: "Frontend Design",
-    tagline: "Estándar de Anthropic: dirección estética audaz y layouts sin clichés.",
-    packageSpec: "anthropics/skills",
-    skillFlag: "frontend-design",
-    repoUrl: "https://github.com/anthropics/skills",
+    name: "Frontend Design (Anthropic)",
+    tagline:
+      "Oficial (anthropics/skills): dirección estética audaz, composición editorial distintiva y cero estética genérica de IA.",
     matchIds: ["frontend-design"]
-  },
-  {
-    id: "ui-ux-pro-max",
-    name: "UI/UX Pro Max",
-    tagline: "Sistemas de diseño, paletas y patrones por industria para apps y SaaS.",
-    packageSpec: "nextlevelbuilder/ui-ux-pro-max-skill",
-    repoUrl: "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill",
-    matchIds: ["ui-ux-pro-max", "ui-ux-pro-max-skill"]
-  },
-  {
-    id: "taste-skill",
-    name: "Taste Skill",
-    tagline: "Dirección de arte boutique con control de varianza, densidad y motion.",
-    packageSpec: "Leonxlnx/taste-skill",
-    repoUrl: "https://github.com/Leonxlnx/taste-skill",
-    matchIds: ["taste-skill", "design-taste-frontend", "design-taste"]
-  },
-  {
-    id: "web-design-guidelines",
-    name: "Web Design Guidelines",
-    tagline: "Guías de Vercel para rigor técnico, accesibilidad WCAG y composición.",
-    packageSpec: "vercel-labs/agent-skills",
-    skillFlag: "web-design-guidelines",
-    repoUrl: "https://github.com/vercel-labs/agent-skills",
-    matchIds: ["web-design-guidelines"]
-  },
-  {
-    id: "build-awwwards-quality-sites",
-    name: "Awwwards Quality",
-    tagline: "Sitios nivel Awwwards (Meng To): heroes de impacto, GSAP, smooth scroll y dirección editorial.",
-    packageSpec: "mengto/skills",
-    skillFlag: "build-awwwards-quality-sites",
-    repoUrl: "https://github.com/MengTo/Skills",
-    matchIds: ["build-awwwards-quality-sites", "awwwards-quality-sites", "awwwards"]
-  },
-  {
-    id: "humanizer",
-    name: "Humanizer",
-    tagline: "Elimina patrones de texto robótico de IA (blader/humanizer) para copy natural y creíble.",
-    packageSpec: "blader/humanizer",
-    repoUrl: "https://github.com/blader/humanizer",
-    matchIds: ["humanizer"]
-  },
-  {
-    id: "design-md",
-    name: "Design MD (Google Stitch)",
-    tagline: "Guía de Google Labs para sintetizar Design Systems semánticos (DESIGN.md + tokens).",
-    packageSpec: "google-labs-code/stitch-skills",
-    skillFlag: "design-md",
-    repoUrl: "https://github.com/google-labs-code/stitch-skills",
-    matchIds: ["design-md", "design-system"]
   },
   {
     id: "emil-design-eng",
     name: "Emil Design Eng",
-    tagline: "Design engineering y micro-interacciones táctiles (Emil Kowalski — curvas, duraciones y pulido tipo Linear/Vercel).",
-    packageSpec: "emilkowalski/skills",
-    skillFlag: "emil-design-eng",
-    repoUrl: "https://github.com/emilkowalski/skills",
-    matchIds: ["emil-design-eng", "emilkowalski"]
-  },
-  {
-    id: "designlang",
-    name: "Designlang (Extract URL)",
-    tagline: "Extrae el Design System real (colores, fuentes, radios, sombras y tokens W3C) de cualquier sitio web existente.",
-    packageSpec: "Manavarya09/design-extract",
-    skillFlag: "extract-design",
-    repoUrl: "https://github.com/Manavarya09/design-extract",
-    matchIds: ["extract-design", "designlang", "design-extract"]
+    tagline:
+      "Oficial (emilkowalski/skills): ingeniería de diseño completa de Emil Kowalski — sombras semitransparentes, alineación óptica, estados táctiles y motion.",
+    matchIds: ["emil-design-eng"]
   }
 ];
+
+const cachedSkillText = new Map<string, { mtimeMs: number; body: string }>();
+
+function readSkillBodyCached(filePath: string): string | null {
+  try {
+    const st = fs.statSync(filePath);
+    const prev = cachedSkillText.get(filePath);
+    if (prev && prev.mtimeMs === st.mtimeMs) return prev.body;
+    const raw = fs.readFileSync(filePath, "utf-8");
+    const body = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").trim();
+    cachedSkillText.set(filePath, { mtimeMs: st.mtimeMs, body });
+    return body;
+  } catch {
+    return null;
+  }
+}
+
+export function locateBundledOfficialSkill(skillId: string): string | null {
+  for (const dir of BUNDLED_SKILLS_CANDIDATES) {
+    const candidate = path.join(dir, skillId, "SKILL.md");
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * Builds a fast-path official skills context block for Canvas dispatches so the agent
+ * does not spend 1–2 extra LLM turns reading core official markdown files before writing TSX.
+ * Uses ONLY unmodified upstream official skills (zero synthetic summaries).
+ */
+export function buildOfficialFastPathSkillBlock(params: {
+  primarySkill: DesignSkillRef | null;
+  prompt: string;
+  viewport?: string;
+}): string[] {
+  const { primarySkill, prompt, viewport } = params;
+  const sections: string[] = [];
+  const loadedNames: string[] = [];
+
+  if (primarySkill && fs.existsSync(primarySkill.skillFile)) {
+    const body = readSkillBodyCached(primarySkill.skillFile);
+    if (body) {
+      // Inline primary official skill when reasonably sized (<= 16 KB); otherwise provide direct path
+      if (body.length <= 16500) {
+        loadedNames.push(`${primarySkill.id} (inline)`);
+        sections.push(
+          `### Skill Principal Oficial: ${primarySkill.name} (${primarySkill.skillFile})`,
+          body
+        );
+      } else {
+        sections.push(
+          `### Skill Principal Oficial: ${primarySkill.name}`,
+          `Lee \`${primarySkill.skillFile}\` en 1 llamada antes de generar el código.`
+        );
+      }
+    }
+
+    // If Impeccable, point directly to the exact register reference without guessing
+    if (primarySkill.id === "impeccable") {
+      const isProduct =
+        /\b(dashboard|admin|saas|crm|analytics|metric|table|kanban|settings|app shell|inbox|calendar|panel|workspace|erp|billing|chart|kpi)\b/i.test(
+          prompt
+        );
+      const regName = isProduct ? "product.md" : "brand.md";
+      const regPath = path.join(primarySkill.skillDir, "reference", regName);
+      if (fs.existsSync(regPath)) {
+        sections.push(
+          `### Registro Impeccable Detectado: \`${regName}\``,
+          `Referencia oficial: \`${regPath.replace(/\\/g, "/")}\``
+        );
+      }
+    }
+  }
+
+  // Always inline the two ultra-lightweight official checklists (ibelick/baseline-ui + vercel/web-design-guidelines, ~5.4 KB total)
+  for (const guardId of ["baseline-ui", "web-design-guidelines"] as const) {
+    const file = locateBundledOfficialSkill(guardId);
+    if (!file) continue;
+    const body = readSkillBodyCached(file);
+    if (body && body.length <= 5000) {
+      loadedNames.push(`${guardId} (inline)`);
+      sections.push(`### Guardarraíl Oficial: \`${guardId}\``, body);
+    }
+  }
+
+  // Conditional official skills from emilkowalski/skills (activated ONLY when relevant)
+  const needsMotion =
+    /\b(animat|motion|micro[- ]?interac|spring|hover|transition|parallax|scroll|gsap|lenis|framer|reveal|morph|interactive|drawer|modal|tab|carousel|hover)\b/i.test(
+      prompt
+    );
+  const needsGestures =
+    /\b(drawer|sheet|swipe|drag|gesture|vaul|pull[- ]to|slider|bottom sheet)\b/i.test(prompt);
+  const needsChoreograph =
+    /\b(hero|landing|editorial|story|sequence|stagger|showcase|timeline|choreograph|bento)\b/i.test(
+      prompt
+    );
+  const needsMobile =
+    viewport === "mobile" ||
+    /\b(mobile|m[oó]vil|iphone|ios|android|phone|390px|responsive|app m[oó]vil)\b/i.test(prompt);
+
+  const conditionalPointers: string[] = [];
+  if (needsMotion) {
+    const animFile = locateBundledOfficialSkill("animate");
+    if (animFile) {
+      const animBody = readSkillBodyCached(animFile);
+      if (animBody && animBody.length <= 13500) {
+        loadedNames.push("animate (inline)");
+        sections.push(`### Skill Oficial de Motion: \`emilkowalski/skills → animate\``, animBody);
+      } else {
+        conditionalPointers.push(`- Motion (\`animate\`): \`${animFile.replace(/\\/g, "/")}\``);
+      }
+      const recipes = path.join(path.dirname(animFile), "RECIPES.md");
+      if (fs.existsSync(recipes)) {
+        conditionalPointers.push(`- Recetas Motion (\`animate/RECIPES.md\`): \`${recipes.replace(/\\/g, "/")}\``);
+      }
+    }
+  }
+  if (needsGestures) {
+    const gestFile = locateBundledOfficialSkill("gestures");
+    if (gestFile) {
+      conditionalPointers.push(`- Gestos 1:1 / Drawers (\`gestures\`): \`${gestFile.replace(/\\/g, "/")}\``);
+    }
+  }
+  if (needsChoreograph) {
+    const choreoFile = locateBundledOfficialSkill("choreograph");
+    if (choreoFile) {
+      conditionalPointers.push(`- Coreografía multi-elemento (\`choreograph\`): \`${choreoFile.replace(/\\/g, "/")}\``);
+    }
+  }
+  if (needsMobile) {
+    const mobFile = locateBundledOfficialSkill("mobile-native");
+    if (mobFile) {
+      conditionalPointers.push(`- Experiencia Móvil Nativa (\`mobile-native\`): \`${mobFile.replace(/\\/g, "/")}\``);
+    }
+  }
+
+  if (conditionalPointers.length > 0) {
+    sections.push(
+      `### Skills Oficiales Condicionales Disponibles (leer con \`read_file\` solo si las necesitas)`,
+      ...conditionalPointers
+    );
+  }
+
+  if (sections.length === 0) return [];
+  return [
+    ``,
+    `## Reglas Oficiales Pre-cargadas (${loadedNames.join(", ") || "referencias directas"})`,
+    `> **Fast-Path:** Las skills marcadas como \`(inline)\` ya están cargadas aquí íntegras desde sus repos oficiales — NO gastes turnos extra releyéndolas con \`read_file\`.`,
+    ...sections
+  ];
+}
 
 /**
  * Extracts a compact, token-efficient digest of a SKILL.md (or reference .md)
@@ -409,22 +483,9 @@ export class DesignSkillRegistry {
     const config = await this.readConfig();
     const hiddenSet = new Set(config.hiddenSkillIds);
     const skills: DesignSkillDescriptor[] = [];
-    const catalog: SkillCatalogItem[] = [];
 
     for (const def of CURATED_DESIGN_SKILLS) {
       const located = this.locateCuratedSkill(def);
-      const installed = Boolean(located);
-
-      catalog.push({
-        id: def.id,
-        name: def.name,
-        tagline: def.tagline,
-        packageSpec: def.packageSpec,
-        skillFlag: def.skillFlag,
-        repoUrl: def.repoUrl,
-        installed
-      });
-
       if (located) {
         const hasReferences =
           fs.existsSync(path.join(located.skillDir, "reference")) ||
@@ -503,23 +564,24 @@ export class DesignSkillRegistry {
         });
       }
       customSkills.sort((a, b) => a.name.localeCompare(b.name));
-      skills.unshift(...customSkills);
+      skills.push(...customSkills);
     }
 
     const installedIds = new Set(skills.map((s) => s.id));
     const validDefault =
-      config.defaultSkillId && installedIds.has(config.defaultSkillId)
-        ? config.defaultSkillId
-        : installedIds.has("impeccable")
-          ? "impeccable"
-          : skills[0]?.id ?? null;
+      config.defaultSkillId === null
+        ? null
+        : config.defaultSkillId && installedIds.has(config.defaultSkillId)
+          ? config.defaultSkillId
+          : installedIds.has("impeccable")
+            ? "impeccable"
+            : skills[0]?.id ?? null;
 
     return {
       skills,
       defaultSkillId: validDefault,
       pinnedSkillIds: [],
-      hiddenSkillIds: config.hiddenSkillIds,
-      catalog
+      hiddenSkillIds: config.hiddenSkillIds
     };
   }
 
@@ -692,81 +754,5 @@ export class DesignSkillRegistry {
       skillDir: match.skillDir,
       source: match.source
     };
-  }
-
-  async installSkill(input: {
-    catalogId?: string;
-    packageSpec?: string;
-    skillFlag?: string;
-  }): Promise<{ ok: boolean; message: string; output?: string }> {
-    const entry = input.catalogId
-      ? CURATED_DESIGN_SKILLS.find((c) => c.id === input.catalogId)
-      : null;
-
-    if (!entry) {
-      return { ok: false, message: `Skill desconocida: ${input.catalogId ?? "(vacía)"}` };
-    }
-
-    const args = ["--yes", "skills", "add", entry.packageSpec];
-    if (entry.skillFlag) {
-      args.push("--skill", entry.skillFlag);
-    }
-    args.push("-g", "-a", "claude-code", "-y");
-
-    const command = process.platform === "win32" ? process.env.ComSpec || "cmd.exe" : "npx";
-    const spawnArgs = process.platform === "win32" ? ["/d", "/s", "/c", "npx", ...args] : args;
-
-    return new Promise((resolve) => {
-      const child = spawn(command, spawnArgs, {
-        cwd: this.store.workspaceDir,
-        env: { ...process.env, CI: "1" },
-        shell: false,
-        windowsHide: true
-      });
-      let stdout = "";
-      let stderr = "";
-      const timeout = setTimeout(() => {
-        try {
-          child.kill();
-        } catch {
-          // ignore
-        }
-        resolve({
-          ok: false,
-          message: "Tiempo agotado instalando la skill (90s).",
-          output: (stderr || stdout).slice(-600)
-        });
-      }, 90_000);
-
-      child.stdout?.on("data", (d) => {
-        stdout += String(d);
-      });
-      child.stderr?.on("data", (d) => {
-        stderr += String(d);
-      });
-      child.on("error", (err) => {
-        clearTimeout(timeout);
-        resolve({ ok: false, message: err.message });
-      });
-      child.on("close", (code) => {
-        clearTimeout(timeout);
-        const combined = (stdout + "\n" + stderr).trim();
-        if (code === 0) {
-          resolve({
-            ok: true,
-            message: `${entry.name} instalada correctamente.`,
-            output: combined.slice(-600)
-          });
-        } else {
-          resolve({
-            ok: false,
-            message:
-              stderr.trim().split(/\r?\n/).slice(-2).join(" ") ||
-              `npx skills salió con código ${code}`,
-            output: combined.slice(-600)
-          });
-        }
-      });
-    });
   }
 }

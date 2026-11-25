@@ -4,8 +4,10 @@ import { useReactFlow } from "@xyflow/react";
 import {
   AppWindow,
   ChevronRight,
+  Code2,
   Compass,
   Copy,
+  Download,
   Crosshair,
   Focus,
   Link2,
@@ -155,7 +157,8 @@ export function ContextMenu({ onNewPrototypeAt }: ContextMenuProps) {
     };
   }, [contextMenu, setContextMenu]);
 
-  if (!contextMenu) return <AnimatePresence />;
+  const isAnyGenerating = prototypes.some((p) => p.generationStatus === "generating");
+  if (!contextMenu || isAnyGenerating) return <AnimatePresence />;
 
   const menuWidth = 256;
   const menuHeight =
@@ -476,6 +479,40 @@ export function ContextMenu({ onNewPrototypeAt }: ContextMenuProps) {
     }
   };
 
+  const handleCopyHtml = async () => {
+    close();
+    try {
+      const res = await apiFetch(`api/prototypes/${encodeURIComponent(prototype.id)}/html`);
+      if (!res.ok) throw new Error("No se pudo leer el HTML");
+      const html = await res.text();
+      await navigator.clipboard.writeText(html);
+      showToast(`HTML de "${prototype.title}" copiado al portapapeles`, "success");
+    } catch {
+      showToast("No se pudo copiar el código HTML.", "warn");
+    }
+  };
+
+  const handleDownloadHtml = async () => {
+    close();
+    try {
+      const res = await apiFetch(`api/prototypes/${encodeURIComponent(prototype.id)}/html`);
+      if (!res.ok) throw new Error("No se pudo leer el HTML");
+      const html = await res.text();
+      const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${prototype.id}.html`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast(`Descargado ${prototype.id}.html`, "success");
+    } catch {
+      showToast("No se pudo descargar el HTML.", "warn");
+    }
+  };
+
   const visibleSkills = getVisibleDesignSkills(designSkills);
 
   const openRightSubmenu = (
@@ -606,6 +643,8 @@ export function ContextMenu({ onNewPrototypeAt }: ContextMenuProps) {
             </span>
             <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--cs-ink-3)]" />
           </button>
+
+
         </div>
 
         {/* Group 3: Impeccable Design Audit, Critique & Transform */}
@@ -706,6 +745,16 @@ export function ContextMenu({ onNewPrototypeAt }: ContextMenuProps) {
           <button type="button" onClick={() => void handleDuplicate()} className={ITEM_CLASS}>
             <Copy className="h-3.5 w-3.5 text-[var(--cs-ink-2)]" />
             <span>Duplicar</span>
+          </button>
+
+          <button type="button" onClick={() => void handleCopyHtml()} className={ITEM_CLASS}>
+            <Code2 className="h-3.5 w-3.5 text-[var(--cs-ink-2)]" />
+            <span>Copiar código HTML</span>
+          </button>
+
+          <button type="button" onClick={() => void handleDownloadHtml()} className={ITEM_CLASS}>
+            <Download className="h-3.5 w-3.5 text-[var(--cs-ink-2)]" />
+            <span>Descargar .html</span>
           </button>
 
           <button type="button" onClick={handleToggleLink} className={ITEM_CLASS}>

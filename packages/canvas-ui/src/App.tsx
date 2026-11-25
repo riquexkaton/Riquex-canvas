@@ -22,6 +22,8 @@ import { LeftShellRail } from "./components/LeftShellRail";
 import { TopShellDrawer } from "./components/TopShellDrawer";
 import { BottomPromptBar } from "./components/BottomPromptBar";
 import { RightHelpDrawer } from "./components/RightHelpDrawer";
+import { SettingsDrawer } from "./components/SettingsDrawer";
+import { ReferencesDrawer } from "./components/ReferencesDrawer";
 import { InteractivePlayerModal } from "./components/InteractivePlayerModal";
 import { NewPrototypeModal } from "./components/NewPrototypeModal";
 import { CreateSkillModal } from "./components/CreateSkillModal";
@@ -141,6 +143,8 @@ export default function App() {
         setTopDrawerTab(null);
         setLauncherOpen(false);
         setHelpOpen(false);
+        useCanvasStore.getState().setSettingsOpen(false);
+        useCanvasStore.getState().setReferencesOpen(false);
         setMode("move");
       } else if (e.key === "Delete" || e.key === "Backspace") {
         const state = useCanvasStore.getState();
@@ -253,6 +257,8 @@ export default function App() {
       setTopDrawerTab(null);
       setLauncherOpen(false);
       setHelpOpen(false);
+      useCanvasStore.getState().setSettingsOpen(false);
+      useCanvasStore.getState().setReferencesOpen(false);
       if (mode !== "free-pin") return;
       const flowPos = screenToFlowPosition({ x: event.clientX, y: event.clientY });
       setDraftComment({
@@ -278,6 +284,10 @@ export default function App() {
   const handlePaneContextMenu = useCallback(
     (event: React.MouseEvent | MouseEvent) => {
       event.preventDefault();
+      const isGeneratingAny = useCanvasStore
+        .getState()
+        .prototypes.some((p) => p.generationStatus === "generating");
+      if (isGeneratingAny) return;
       const flowPos = screenToFlowPosition({ x: event.clientX, y: event.clientY });
       setContextMenu({
         kind: "pane",
@@ -293,6 +303,10 @@ export default function App() {
   const handleNodeContextMenu = useCallback(
     (event: React.MouseEvent, node: ArtboardFlowNode) => {
       event.preventDefault();
+      const isGeneratingAny = useCanvasStore
+        .getState()
+        .prototypes.some((p) => p.generationStatus === "generating");
+      if (isGeneratingAny) return;
       setSelectedPrototypeIds([node.id]);
       setContextMenu({
         kind: "node",
@@ -321,7 +335,7 @@ export default function App() {
           mode === "free-pin" ? "cursor-crosshair" : ""
         }`}
       >
-        <TopShellDrawer onNewPrototype={() => openNewModal(null)} />
+        <TopShellDrawer />
 
         <ReactFlow<ArtboardFlowNode>
           nodes={nodes}
@@ -357,22 +371,31 @@ export default function App() {
           <AgentCursorsLayer />
         </ReactFlow>
 
-        {/* Empty state when scoped to an unlinked conversation */}
+        {/* Empty state when scoped to a fresh/unlinked conversation */}
         <AnimatePresence>
           {scopeToActiveConversation && visiblePrototypes.length === 0 && (
             <motion.div
-              initial={{ opacity: 0, scale: 0.94 }}
+              initial={{ opacity: 0, scale: 0.96 }}
               animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.94 }}
+              exit={{ opacity: 0, scale: 0.96 }}
               className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center p-6"
             >
-              <div className="os-squircle pointer-events-auto max-w-sm rounded-[24px] border border-[var(--cs-outline)] bg-[var(--cs-shell)] p-6 text-center">
-                <h3 className="text-[13px] font-medium text-[var(--cs-ink)]">
-                  Sin artefactos vinculados en este chat
+              <div className="os-squircle pointer-events-auto max-w-sm rounded-[24px] bg-[var(--cs-shell)] p-6 text-center">
+                <h3 className="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--cs-ink)]">
+                  Lienzo limpio para este chat
                 </h3>
-                <p className="mt-2 text-[12px] leading-relaxed text-[var(--cs-ink-2)]">
-                  Pídele a Antigravity que cree un prototipo para empezar.
+                <p className="mt-1.5 text-[12px] leading-relaxed text-[var(--cs-ink-2)]">
+                  Escribe en la barra inferior o pídele a Antigravity que diseñe tu primer frame.
                 </p>
+                {prototypes.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => useCanvasStore.getState().setScopeToActiveConversation(false)}
+                    className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-[var(--cs-surface)] px-3.5 py-1.5 text-[11px] font-medium text-[var(--cs-ink-2)] transition hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                  >
+                    Ver todos los frames ({prototypes.length})
+                  </button>
+                )}
               </div>
             </motion.div>
           )}
@@ -380,6 +403,8 @@ export default function App() {
 
         <BottomPromptBar />
         <RightHelpDrawer />
+        <SettingsDrawer onNewPrototype={() => openNewModal(null)} />
+        <ReferencesDrawer />
         <InteractivePlayerModal />
 
         <ContextMenu onNewPrototypeAt={(pos) => openNewModal(pos)} />

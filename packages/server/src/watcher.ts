@@ -14,6 +14,7 @@ export function startPrototypeWatcher(
   const debounceMap = new Map<string, NodeJS.Timeout>();
   let uiReloadTimer: NodeJS.Timeout | null = null;
   const resolvedUiIndex = uiDistDir ? path.resolve(uiDistDir, "index.html") : null;
+  const resolvedSystemsDir = path.resolve(store.designSystemsDir);
 
   const watchTargets = [
     store.prototypesDir,
@@ -26,21 +27,17 @@ export function startPrototypeWatcher(
     watchTargets.push(resolvedUiIndex);
   }
 
-  const watcher = chokidar.watch(
-    watchTargets,
-    {
-      ignoreInitial: true,
-      awaitWriteFinish: {
-        stabilityThreshold: 120,
-        pollInterval: 40
-      }
+  const watcher = chokidar.watch(watchTargets, {
+    ignoreInitial: true,
+    awaitWriteFinish: {
+      stabilityThreshold: 120,
+      pollInterval: 40
     }
-  );
+  });
 
   const handleFileEvent = (filePath: string) => {
     const normalized = path.resolve(filePath);
 
-    // If canvas-ui bundle was rebuilt, reload connected Aux Pane clients gracefully via SSE
     if (resolvedUiIndex && normalized === resolvedUiIndex) {
       if (uiReloadTimer) clearTimeout(uiReloadTimer);
       uiReloadTimer = setTimeout(() => {
@@ -50,7 +47,6 @@ export function startPrototypeWatcher(
       return;
     }
 
-    // If comments.json was updated externally (e.g., via stdio MCP server), sync all comments
     if (normalized === path.resolve(store.commentsFile)) {
       void store.listComments().then((comments) => {
         for (const comment of comments) {
@@ -60,7 +56,6 @@ export function startPrototypeWatcher(
       return;
     }
 
-    // If clarifications.json was updated externally (e.g., via stdio MCP server), sync pending clarifications
     if (normalized === path.resolve(store.clarificationsFile)) {
       void store.listClarifications().then((sessions) => {
         for (const clarification of sessions) {
@@ -70,7 +65,6 @@ export function startPrototypeWatcher(
       return;
     }
 
-    // If custom workspace skills changed (.canvas/skills/**), refresh skills in UI
     if (normalized.startsWith(path.resolve(store.workspaceSkillsDir))) {
       const key = "__skills__";
       const existing = debounceMap.get(key);
@@ -85,11 +79,14 @@ export function startPrototypeWatcher(
       return;
     }
 
-    const relToProtos = path.relative(store.prototypesDir, normalized);
-
-    // If design-system/ changed, broadcast design-systems:updated and reload prototypes if CSS changed
+    // Selective reload for Design Systems: only reload frames linked to the edited DS,
+    // or all frames if global design-system/tokens.css changed.
     if (normalized.startsWith(path.resolve(store.designSystemDir))) {
-      const key = "__design_systems__";
+      const relToSystems = path.relative(resolvedSystemsDir, normalized);
+      const isSpecificSystem = !relToSystems.startsWith("..") && !path.isAbsolute(relToSystems);
+      const changedSystemId = isSpecificSystem ? relToSystems.split(path.sep)[0] : null;
+      const key = changedSystemId ? `__ds_${changedSystemId}__` : "__design_systems__";
+
       const existing = debounceMap.get(key);
       if (existing) clearTimeout(existing);
       debounceMap.set(
@@ -100,6 +97,7 @@ export function startPrototypeWatcher(
           if (normalized.endsWith(".css")) {
             void store.listPrototypes().then((protos) => {
               for (const p of protos) {
+                if (changedSystemId && p.designSystem?.id !== changedSystemId) continue;
                 broadcast({
                   type: "prototype:reload",
                   prototypeId: p.id,
@@ -114,6 +112,7 @@ export function startPrototypeWatcher(
       return;
     }
 
+    const relToProtos = path.relative(store.prototypesDir, normalized);
     if (relToProtos.startsWith("..")) return;
     const segments = relToProtos.split(path.sep);
     const prototypeId = segments[0];
@@ -172,6 +171,11 @@ export function startPrototypeWatcher(
   watcher.on("add", handleFileEvent);
   watcher.on("change", handleFileEvent);
   watcher.on("unlink", handleFileEvent);
+  watcher.on("unlinkDir", (dirPath: string) => {
+    const rel = path.relative(store.prototypesDir, path.resolve(dirPath));
+    if (!rel || rel.startsWith("..") || rel.includes(path.sep)) return;
+    broadcast({ type: "prototype:deleted", prototypeId: rel });
+  });
 
   return watcher;
 }

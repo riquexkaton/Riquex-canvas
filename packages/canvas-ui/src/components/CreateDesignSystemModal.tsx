@@ -316,6 +316,8 @@ export function CreateDesignSystemModal() {
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         if (data.state) setDesignSystemsState(data.state as DesignSystemsResponse);
+        if (data.system) setEditingSystem(data.system as DesignSystemDescriptor);
+        if (data.validation) setValidation(data.validation as DesignSystemValidationReport);
         showToast(`Design System "${editingSystem.name}" actualizado`, "success");
         close();
       } else {
@@ -700,11 +702,13 @@ export function CreateDesignSystemModal() {
                   >
                     {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                     <span>
-                      {origin === "images"
-                        ? "Extraer de Imágenes"
-                        : origin === "frame"
-                          ? "Extraer Design System"
-                          : "Crear Design System"}
+                      {origin === "url"
+                        ? "Extraer de URL"
+                        : origin === "images"
+                          ? "Extraer de Imágenes"
+                          : origin === "frame"
+                            ? "Extraer Design System"
+                            : "Crear Design System"}
                     </span>
                   </button>
                 </div>

@@ -363,11 +363,11 @@ export function CommentPopover() {
                             y: selectPlacement.startsWith("top") ? 4 : -4
                           }}
                           transition={M3_SPRING_FAST}
-                          className="os-squircle rounded-[22px] bg-[var(--cs-shell)] p-1.5 shadow-[0_14px_36px_rgba(0,0,0,0.45)]"
+                          className="os-squircle rounded-[22px] bg-[var(--cs-surface-high)] p-1.5"
                         >
                           <div
                             data-impeccable-list="true"
-                            className="os-squircle flex flex-col gap-0.5 overflow-y-auto rounded-[16px] bg-[var(--cs-surface-high)] p-1"
+                            className="flex flex-col gap-0.5 overflow-y-auto p-0.5"
                           >
                             <button
                               type="button"

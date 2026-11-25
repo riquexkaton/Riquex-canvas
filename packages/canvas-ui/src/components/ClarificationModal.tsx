@@ -170,7 +170,7 @@ export function ClarificationModal() {
         animate={{ opacity: 1, y: 0, scale: 1 }}
         transition={M3_SPRING_FAST}
         onClick={() => setMinimized(false)}
-        className="os-squircle fixed bottom-16 right-5 z-[95] flex items-center gap-2 rounded-full border border-[var(--cs-primary)]/40 bg-[var(--cs-shell)] px-3.5 py-2 text-[11.5px] font-medium text-[var(--cs-ink)] shadow-lg transition hover:bg-[var(--cs-surface-high)]"
+        className="os-squircle fixed bottom-16 right-5 z-[95] flex items-center gap-2 rounded-full bg-[var(--cs-surface)] px-3.5 py-2 text-[11.5px] font-medium text-[var(--cs-ink)] transition hover:bg-[var(--cs-surface-high)]"
       >
         <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--cs-primary)]" />
         <HelpCircle className="h-3.5 w-3.5 text-[var(--cs-primary)]" />
@@ -194,7 +194,7 @@ export function ClarificationModal() {
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.96, y: 8 }}
           transition={M3_SPRING_FAST}
-          className="os-squircle flex max-h-[84vh] w-full max-w-[540px] flex-col overflow-hidden rounded-[28px] bg-[var(--cs-shell)] text-[var(--cs-ink)] shadow-2xl"
+          className="os-squircle flex max-h-[84vh] w-full max-w-[540px] flex-col overflow-hidden rounded-[28px] bg-[var(--cs-shell)] text-[var(--cs-ink)]"
         >
           {/* Header */}
           <div className="flex items-start justify-between gap-3 border-b border-[var(--cs-outline)]/60 px-5 py-4">

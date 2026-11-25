@@ -127,6 +127,30 @@ function extractCssVars(tokensCss: string): Record<string, string> {
   return map;
 }
 
+function cleanPrimaryFont(stack: string | undefined): string | undefined {
+  if (!stack) return undefined;
+  const first = stack.split(",")[0]?.trim().replace(/^["']|["']$/g, "");
+  return first || undefined;
+}
+
+function derivePreviewFromTokensCss(tokensCss: string): Partial<DesignSystemPreview> {
+  const vars = extractCssVars(tokensCss);
+  const derived: Partial<DesignSystemPreview> = {};
+  if (vars["--ds-bg"]) derived.bg = vars["--ds-bg"];
+  if (vars["--ds-surface"]) derived.surface = vars["--ds-surface"];
+  if (vars["--ds-ink"]) derived.ink = vars["--ds-ink"];
+  if (vars["--ds-accent"]) derived.accent = vars["--ds-accent"];
+  if (vars["--ds-accent-2"]) derived.accent2 = vars["--ds-accent-2"];
+  const fontDisplay = cleanPrimaryFont(vars["--ds-font-display"]);
+  if (fontDisplay) derived.fontDisplay = fontDisplay;
+  const fontSans = cleanPrimaryFont(vars["--ds-font-sans"]);
+  if (fontSans) derived.fontSans = fontSans;
+  const fontMono = cleanPrimaryFont(vars["--ds-font-mono"]);
+  if (fontMono) derived.fontMono = fontMono;
+  if (vars["--ds-radius"]) derived.radius = vars["--ds-radius"];
+  return derived;
+}
+
 function normalizePosix(p: string): string {
   return p.replace(/\\/g, "/");
 }
@@ -223,7 +247,9 @@ export class DesignSystemRegistry {
 
       const rawOrigin = json.origin;
       const origin: DesignSystemOrigin =
-        rawOrigin === "frame" || rawOrigin === "images" ? rawOrigin : "prompt";
+        rawOrigin === "frame" || rawOrigin === "images" || rawOrigin === "url"
+          ? rawOrigin
+          : "prompt";
       const sampledParsed = json.sampledPalette
         ? SampledImagePaletteSchema.safeParse(json.sampledPalette)
         : null;
@@ -239,6 +265,7 @@ export class DesignSystemRegistry {
         mode: json.mode === "light" || json.mode === "auto" ? json.mode : "dark",
         status: json.status === "generating" ? "generating" : "ready",
         origin,
+        sourceUrl: typeof json.sourceUrl === "string" ? json.sourceUrl : null,
         sourcePrototypeId:
           typeof json.sourcePrototypeId === "string" ? json.sourcePrototypeId : null,
         specimenPrototypeId:
@@ -263,6 +290,7 @@ export class DesignSystemRegistry {
         mode: "dark",
         status: "ready",
         origin: "prompt",
+        sourceUrl: null,
         tokensFile,
         docFile,
         tokensUrl,
@@ -574,7 +602,6 @@ export class DesignSystemRegistry {
       }
     }
 
-    // Check webfont @import if non-system fonts are declared
     const declaredFonts = `${vars["--ds-font-display"] ?? ""} ${vars["--ds-font-sans"] ?? ""}`;
     const usesOnlySystemFonts =
       /^(system-ui|-apple-system|georgia|serif|sans-serif|monospace|ui-monospace|segoe ui|arial|helvetica|times|,\s*|\s)+$/i.test(
@@ -593,7 +620,6 @@ export class DesignSystemRegistry {
           : "Se declaran fuentes custom sin @import url(...) en tokens.css"
     });
 
-    // Check DESIGN.md completeness & Google Stitch `design-md` 5-section semantic structure
     const docTrimmed = files.designMd.trim();
     const docDims: Array<{ label: string; re: RegExp }> = [
       { label: "Atmósfera/Tema", re: /\b(atm[oó]sfera|atmosphere|theme|tema|est[eé]tica|mood|filosof)\b/i },
@@ -607,19 +633,18 @@ export class DesignSystemRegistry {
     const docOk = docTrimmed.length >= 300 && missingDocDims.length === 0 && docHasExactCodes;
     checks.push({
       id: "design-doc",
-      label: "Contrato semántico DESIGN.md (design-md)",
+      label: "Contrato semántico DESIGN.md",
       ok: docOk,
       severity: "blocking",
       detail: docOk
-        ? `${docTrimmed.length} chars · 5 pilares design-md + códigos exactos`
+        ? `${docTrimmed.length} chars · 5 pilares semánticos + códigos exactos`
         : docTrimmed.length < 300
           ? `DESIGN.md demasiado breve (${docTrimmed.length} chars; requiere >= 300)`
           : !docHasExactCodes
             ? "DESIGN.md debe incluir códigos de color exactos (#hex / oklch) junto a sus nombres descriptivos"
-            : `Faltan pilares de design-md en DESIGN.md: ${missingDocDims.join(", ")}`
+            : `Faltan pilares semánticos en DESIGN.md: ${missingDocDims.join(", ")}`
     });
 
-    // Check metadata status & description
     const metaOk =
       files.system.status === "ready" && files.system.description.trim().length >= 12;
     checks.push({
@@ -628,13 +653,12 @@ export class DesignSystemRegistry {
       ok: metaOk,
       severity: "blocking",
       detail: metaOk
-        ? `status: ready · descripción definida`
+        ? "status: ready · descripción definida"
         : files.system.status !== "ready"
           ? `status sigue en "${files.system.status}" (debe ser "ready")`
           : "Falta description concisa (>= 12 chars) en system.json"
     });
 
-    // Check specimen prototype if linked
     if (files.system.specimenPrototypeId) {
       const specHtmlPath = this.store.prototypeHtmlPath(files.system.specimenPrototypeId);
       const specHtml = await fsp.readFile(specHtmlPath, "utf-8").catch(() => "");
@@ -713,8 +737,10 @@ export class DesignSystemRegistry {
     const dir = this.safeSystemDir(id);
     if (!current || !dir) return null;
 
+    let derivedFromCss: Partial<DesignSystemPreview> = {};
     if (patch.tokensCss !== undefined) {
       await fsp.writeFile(path.join(dir, "tokens.css"), patch.tokensCss, "utf-8");
+      derivedFromCss = derivePreviewFromTokensCss(patch.tokensCss);
     }
     if (patch.designMd !== undefined) {
       await fsp.writeFile(path.join(dir, "DESIGN.md"), patch.designMd, "utf-8");
@@ -722,6 +748,7 @@ export class DesignSystemRegistry {
 
     const nextPreview: DesignSystemPreview = {
       ...current.preview,
+      ...derivedFromCss,
       ...(patch.preview ?? {})
     };
     const nextMeta = {
@@ -731,6 +758,7 @@ export class DesignSystemRegistry {
       mode: patch.mode ?? current.mode,
       status: patch.status ?? "ready",
       origin: current.origin,
+      sourceUrl: current.sourceUrl ?? null,
       sourcePrototypeId: current.sourcePrototypeId ?? null,
       specimenPrototypeId:
         patch.specimenPrototypeId !== undefined

@@ -6,22 +6,24 @@ import type {
   CanvasMode,
   ClarificationSession,
   CommentAnchorType,
+  DesignReferenceEntry,
   DesignSkillDescriptor,
   DesignSystemDescriptor,
   DesignSystemsResponse,
-  DesignWorkflowDescriptor,
-  DesignWorkflowId,
   DomSnapshot,
   ImpeccableScanResult,
   PrototypeMeta,
-  SkillCatalogItem,
-  SkillsResponse,
-  WorkflowsResponse
+  SkillsResponse
 } from "@riquex/shared";
 
 import { applyAccentToRoot } from "../lib/color";
 
-export type TopDrawerTab = "comments" | "canvas";
+export type TopDrawerTab = "comments";
+export type SettingsCategory =
+  | "appearance"
+  | "skills"
+  | "design-systems"
+  | "frames";
 
 export interface DraftComment {
   anchorType: CommentAnchorType;
@@ -100,17 +102,26 @@ export type ContextMenuState =
     }
   | null;
 
-function readInitialConversationId(): string | null {
+export function readHostConversationId(): string | null {
   const params = new URLSearchParams(window.location.search);
   const sidecarConv = (window as unknown as { sidecar?: { conversationId?: string } }).sidecar
     ?.conversationId;
   return (
-    params.get("conversation_id") ||
-    params.get("conversationId") ||
-    sidecarConv ||
-    localStorage.getItem("rq_active_conversation_id") ||
+    params.get("conversation_id")?.trim() ||
+    params.get("conversationId")?.trim() ||
+    sidecarConv?.trim() ||
     null
   );
+}
+
+function readInitialConversationId(): string | null {
+  return readHostConversationId() || localStorage.getItem("rq_active_conversation_id") || null;
+}
+
+function readInitialScopeToConversation(): boolean {
+  const saved = localStorage.getItem("rq_scope_conversation");
+  if (saved === "false") return false;
+  return true;
 }
 
 function readInitialHue(): number {
@@ -151,6 +162,12 @@ export interface CanvasState {
   topDrawerTab: TopDrawerTab | null;
   launcherOpen: boolean;
   helpOpen: boolean;
+  settingsOpen: boolean;
+  settingsCategory: SettingsCategory;
+  referencesOpen: boolean;
+  references: DesignReferenceEntry[];
+  pinnedReferenceIds: string[];
+  useCuratedReferences: boolean;
   accentHue: number;
   accentIntensity: number;
   showPins: boolean;
@@ -162,15 +179,10 @@ export interface CanvasState {
   scanningPrototypeId: string | null;
   reviewingPrototypes: Record<string, { label: string; startedAt: number }>;
   designSkills: DesignSkillDescriptor[];
-  skillCatalog: SkillCatalogItem[];
   defaultSkillId: string | null;
   pinnedSkillIds: string[];
   hiddenSkillIds: string[];
   activeSkillId: string | null;
-  workflows: DesignWorkflowDescriptor[];
-  defaultWorkflowId: DesignWorkflowId;
-  activeWorkflowId: DesignWorkflowId | null;
-  useMobbinPatterns: boolean;
   designSystems: DesignSystemDescriptor[];
   activeDesignSystemId: string | null;
   skillModal: SkillModalState;
@@ -211,6 +223,13 @@ export interface CanvasState {
   setDrawerOpen: (open: boolean) => void;
   setLauncherOpen: (open: boolean) => void;
   setHelpOpen: (open: boolean) => void;
+  setSettingsOpen: (open: boolean, category?: SettingsCategory) => void;
+  setSettingsCategory: (category: SettingsCategory) => void;
+  setReferencesOpen: (open: boolean) => void;
+  setReferences: (entries: DesignReferenceEntry[]) => void;
+  togglePinnedReference: (id: string) => void;
+  clearPinnedReferences: () => void;
+  setUseCuratedReferences: (enabled: boolean) => void;
   setAccent: (hue: number, intensity?: number) => void;
   setShowPins: (show: boolean) => void;
   setShowMiniMap: (show: boolean) => void;
@@ -223,9 +242,6 @@ export interface CanvasState {
   setPrototypeReviewing: (prototypeId: string, reviewing: boolean, label?: string) => void;
   setSkillsState: (payload: SkillsResponse) => void;
   setActiveSkillId: (skillId: string | null) => void;
-  setWorkflowsState: (payload: WorkflowsResponse) => void;
-  setActiveWorkflowId: (workflowId: DesignWorkflowId | null) => void;
-  setUseMobbinPatterns: (enabled: boolean) => void;
   setDesignSystemsState: (payload: DesignSystemsResponse) => void;
   setActiveDesignSystemId: (systemId: string | null) => void;
   setSkillModal: (modal: SkillModalState) => void;
@@ -243,7 +259,7 @@ export const useCanvasStore = create<CanvasState>()(
       mode: "move",
       autoRun: true,
       activeConversationId: readInitialConversationId(),
-      scopeToActiveConversation: false,
+      scopeToActiveConversation: readInitialScopeToConversation(),
       connected: false,
       agentapiAvailable: false,
       workspaceDir: "",
@@ -258,6 +274,12 @@ export const useCanvasStore = create<CanvasState>()(
       topDrawerTab: null,
       launcherOpen: false,
       helpOpen: false,
+      settingsOpen: false,
+      settingsCategory: "appearance",
+      referencesOpen: false,
+      references: [],
+      pinnedReferenceIds: [],
+      useCuratedReferences: localStorage.getItem("rq_use_curated_refs") === "true",
       accentHue: readInitialHue(),
       accentIntensity: readInitialIntensity(),
       showPins: true,
@@ -269,18 +291,13 @@ export const useCanvasStore = create<CanvasState>()(
       scanningPrototypeId: null,
       reviewingPrototypes: {},
       designSkills: [],
-      skillCatalog: [],
       defaultSkillId: "impeccable",
       pinnedSkillIds: [],
       hiddenSkillIds: [],
-      activeSkillId: localStorage.getItem("rq_active_skill_id") || "impeccable",
-      workflows: [],
-      defaultWorkflowId: "auto",
-      activeWorkflowId:
-        localStorage.getItem("rq_active_workflow_id") === "__manual__"
+      activeSkillId:
+        localStorage.getItem("rq_active_skill_id") === "__free__"
           ? null
-          : ((localStorage.getItem("rq_active_workflow_id") as DesignWorkflowId | null) || "auto"),
-      useMobbinPatterns: localStorage.getItem("rq_use_mobbin") === "true",
+          : localStorage.getItem("rq_active_skill_id") || "impeccable",
       designSystems: [],
       activeDesignSystemId: null,
       skillModal: null,
@@ -296,15 +313,19 @@ export const useCanvasStore = create<CanvasState>()(
         agentapiAvailable,
         workspaceDir
       }) =>
-        set((state) => ({
-          prototypes,
-          comments,
-          clarifications: clarifications ?? state.clarifications,
-          agents: agents ?? state.agents,
-          agentapiAvailable,
-          workspaceDir,
-          activeConversationId: state.activeConversationId ?? serverConversationId
-        })),
+        set((state) => {
+          const hostConv = readHostConversationId();
+          const resolvedConv = hostConv ?? serverConversationId ?? state.activeConversationId;
+          return {
+            prototypes,
+            comments,
+            clarifications: clarifications ?? state.clarifications,
+            agents: agents ?? state.agents,
+            agentapiAvailable,
+            workspaceDir,
+            activeConversationId: resolvedConv
+          };
+        }),
 
       upsertClarification: (session) =>
         set((state) => {
@@ -350,16 +371,21 @@ export const useCanvasStore = create<CanvasState>()(
         set({ activeConversationId: cleaned });
       },
 
-      setScopeToActiveConversation: (scopeToActiveConversation) =>
-        set({ scopeToActiveConversation }),
+      setScopeToActiveConversation: (scopeToActiveConversation) => {
+        localStorage.setItem("rq_scope_conversation", String(scopeToActiveConversation));
+        set({ scopeToActiveConversation });
+      },
 
       upsertPrototype: (proto) =>
         set((state) => {
           const exists = state.prototypes.some((p) => p.id === proto.id);
+          const nextPrototypes = exists
+            ? state.prototypes.map((p) => (p.id === proto.id ? proto : p))
+            : [...state.prototypes, proto];
+          const isGenerating = proto.generationStatus === "generating";
           return {
-            prototypes: exists
-              ? state.prototypes.map((p) => (p.id === proto.id ? proto : p))
-              : [...state.prototypes, proto]
+            prototypes: nextPrototypes,
+            ...(isGenerating ? { contextMenu: null } : {})
           };
         }),
 
@@ -411,25 +437,79 @@ export const useCanvasStore = create<CanvasState>()(
       setSelectedCommentId: (selectedCommentId) => set({ selectedCommentId }),
       setSelectedPrototypeIds: (selectedPrototypeIds) => set({ selectedPrototypeIds }),
       setDraggingNode: (draggingNode) => set({ draggingNode }),
-      setContextMenu: (contextMenu) => set({ contextMenu }),
+      setContextMenu: (contextMenu) =>
+        set((state) => {
+          if (
+            contextMenu !== null &&
+            state.prototypes.some((p) => p.generationStatus === "generating")
+          ) {
+            return { contextMenu: null };
+          }
+          return { contextMenu };
+        }),
       setDialog: (dialog) => set({ dialog }),
       setTopDrawerTab: (topDrawerTab) =>
         set((s) => ({
           topDrawerTab,
-          helpOpen: topDrawerTab ? false : s.helpOpen
+          helpOpen: topDrawerTab ? false : s.helpOpen,
+          settingsOpen: topDrawerTab ? false : s.settingsOpen,
+          referencesOpen: topDrawerTab ? false : s.referencesOpen
         })),
       setDrawerOpen: (open) =>
         set((s) => ({
           topDrawerTab: open ? "comments" : null,
-          helpOpen: open ? false : s.helpOpen
+          helpOpen: open ? false : s.helpOpen,
+          settingsOpen: open ? false : s.settingsOpen,
+          referencesOpen: open ? false : s.referencesOpen
         })),
       setLauncherOpen: (launcherOpen) => set({ launcherOpen }),
       setHelpOpen: (helpOpen) =>
         set((s) => ({
           helpOpen,
+          settingsOpen: helpOpen ? false : s.settingsOpen,
+          referencesOpen: helpOpen ? false : s.referencesOpen,
           topDrawerTab: helpOpen ? null : s.topDrawerTab,
           launcherOpen: helpOpen ? false : s.launcherOpen
         })),
+      setSettingsOpen: (settingsOpen, category) =>
+        set((s) => ({
+          settingsOpen,
+          settingsCategory: category ?? s.settingsCategory,
+          helpOpen: settingsOpen ? false : s.helpOpen,
+          referencesOpen: settingsOpen ? false : s.referencesOpen,
+          topDrawerTab: settingsOpen ? null : s.topDrawerTab,
+          launcherOpen: settingsOpen ? false : s.launcherOpen
+        })),
+      setSettingsCategory: (settingsCategory) => set({ settingsCategory }),
+      setReferencesOpen: (referencesOpen) =>
+        set((s) => ({
+          referencesOpen,
+          helpOpen: referencesOpen ? false : s.helpOpen,
+          settingsOpen: referencesOpen ? false : s.settingsOpen,
+          topDrawerTab: referencesOpen ? null : s.topDrawerTab,
+          launcherOpen: referencesOpen ? false : s.launcherOpen
+        })),
+      setReferences: (references) =>
+        set((s) => {
+          const valid = new Set(references.map((r) => r.id));
+          return {
+            references,
+            pinnedReferenceIds: s.pinnedReferenceIds.filter((id) => valid.has(id))
+          };
+        }),
+      togglePinnedReference: (id) =>
+        set((s) => {
+          const exists = s.pinnedReferenceIds.includes(id);
+          if (exists) {
+            return { pinnedReferenceIds: s.pinnedReferenceIds.filter((x) => x !== id) };
+          }
+          return { pinnedReferenceIds: [...s.pinnedReferenceIds.slice(-2), id] };
+        }),
+      clearPinnedReferences: () => set({ pinnedReferenceIds: [] }),
+      setUseCuratedReferences: (enabled) => {
+        localStorage.setItem("rq_use_curated_refs", enabled ? "true" : "false");
+        set({ useCuratedReferences: enabled });
+      },
       setAccent: (hue, intensity) =>
         set((state) => {
           const nextHue = ((Math.round(hue) % 360) + 360) % 360;
@@ -450,6 +530,9 @@ export const useCanvasStore = create<CanvasState>()(
         set({
           playingPrototypeId,
           topDrawerTab: null,
+          settingsOpen: false,
+          helpOpen: false,
+          referencesOpen: false,
           contextMenu: null,
           draftComment: null,
           mode: playingPrototypeId ? "interact" : "move"
@@ -496,7 +579,6 @@ export const useCanvasStore = create<CanvasState>()(
           }
           return {
             designSkills: payload.skills,
-            skillCatalog: payload.catalog,
             defaultSkillId: payload.defaultSkillId,
             pinnedSkillIds: payload.pinnedSkillIds,
             hiddenSkillIds: payload.hiddenSkillIds,
@@ -507,34 +589,6 @@ export const useCanvasStore = create<CanvasState>()(
       setActiveSkillId: (skillId) => {
         localStorage.setItem("rq_active_skill_id", skillId ? skillId : "__free__");
         set({ activeSkillId: skillId });
-      },
-
-      setWorkflowsState: (payload) =>
-        set((state) => {
-          const saved = localStorage.getItem("rq_active_workflow_id");
-          const nextActive =
-            saved === "__manual__"
-              ? null
-              : state.activeWorkflowId ?? payload.defaultWorkflowId;
-          return {
-            workflows: payload.workflows,
-            defaultWorkflowId: payload.defaultWorkflowId,
-            activeWorkflowId: nextActive,
-            useMobbinPatterns:
-              localStorage.getItem("rq_use_mobbin") !== null
-                ? localStorage.getItem("rq_use_mobbin") === "true"
-                : payload.useMobbinPatterns
-          };
-        }),
-
-      setActiveWorkflowId: (workflowId) => {
-        localStorage.setItem("rq_active_workflow_id", workflowId ?? "__manual__");
-        set({ activeWorkflowId: workflowId });
-      },
-
-      setUseMobbinPatterns: (enabled) => {
-        localStorage.setItem("rq_use_mobbin", enabled ? "true" : "false");
-        set({ useMobbinPatterns: enabled });
       },
 
       setDesignSystemsState: (payload) =>

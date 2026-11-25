@@ -104,7 +104,7 @@ export function Tooltip({
                 />
 
                 <div
-                  className={`os-squircle w-max max-w-[244px] bg-[var(--cs-surface-high)] text-[var(--cs-ink)] shadow-[0_10px_28px_rgba(0,0,0,0.4)] ${
+                  className={`os-squircle w-max max-w-[244px] bg-[var(--cs-surface-high)] text-[var(--cs-ink)] ${
                     description ? "rounded-[22px] px-4 py-3" : "rounded-[16px] px-3.5 py-2"
                   }`}
                 >

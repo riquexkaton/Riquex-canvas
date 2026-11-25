@@ -4,7 +4,7 @@ import path from "node:path";
 import {
   CanvasComment,
   ClarificationSession,
-  ComplexityClassification,
+  CuratedReferenceMatch,
   DesignSkillDescriptor,
   DesignSkillRef,
   DesignSystemDescriptor,
@@ -19,53 +19,42 @@ import {
   formatImpeccableDispatchPrompt,
   scanPrototypeWithImpeccable
 } from "./impeccable.js";
-import { classifyTaskComplexity } from "./complexity.js";
 import { DesignSystemRegistry } from "./designSystems.js";
-import { DesignSkillRegistry, extractSkillContractDigest } from "./skills.js";
+import { buildOfficialFastPathSkillBlock } from "./skills.js";
 import { CanvasStore } from "./store.js";
-import type { ResolvedWorkflowPlan } from "./workflows.js";
 import type { AgentPresenceManager, AssignedAgentSlot } from "./agents.js";
 
 function formatMultiAgentRosterBlock(roster: AssignedAgentSlot[]): string[] {
   if (roster.length <= 1) return [];
   return [
-    ``,
+    "",
     `## Modo Multi-Agente Paralelo (${roster.length} frames independientes)`,
-    `Para maximizar velocidad y calidad en múltiples frames, actúa como **Coordinador** y lanza en paralelo ${roster.length} subagentes con \`invoke_subagent(TypeName: "self", Role: ..., Prompt: ...)\` — **1 subagente exclusivo por cada \`prototypeFile\`** (cero colisiones de escritura).`,
-    `Asigna a cada subagente su identidad exacta para que su cursor en vivo sea visible en el canvas:`,
+    `Actúa como **Coordinador** y lanza en paralelo ${roster.length} subagentes con \`invoke_subagent(TypeName: "self", Role: ..., Prompt: ...)\` — **1 subagente exclusivo por cada frame**.`,
     ...roster.map(
       (slot, idx) =>
         `${idx + 1}. **${slot.name}** (\`agentId: "${slot.agentId}"\`, \`role: "${slot.role}"\`, \`colorHue: ${slot.colorHue}\`) → dueño exclusivo de \`${slot.prototypeId}\` ("${slot.prototypeTitle}").`
     ),
-    `- Cada subagente debe llamar a \`canvas_agent_presence\` al iniciar (\`status: "designing"\`, \`relX/relY\`), al auditar (\`status: "verifying"\`) y al cerrar (\`status: "done"\`), y pasar su propio Gate \`canvas_snapshot_prototype\` antes de reportarte.`
+    `- Cada subagente actualiza su frame con \`canvas_update_prototype\`, reporta su cursor con \`canvas_agent_presence\` y pasa su Gate \`canvas_snapshot_prototype\` antes de reportarte.`
   ];
 }
 
-const HUMANIZER_COMPACT_RULES = [
-  "Copy natural y directo (Humanizer): cero buzzwords de IA ('revoluciona', 'impulsado por IA', 'lleva tu X al siguiente nivel', 'solución integral', 'todo en uno', 'delve', 'tapestry', 'seamless', 'game-changer', 'elevate', 'unleash').",
-  "Prohibidos paralelismos negativos mecánicos ('No es solo X, es Y' / 'It's not just X, it's Y'), regla de tres forzada, frases de relleno introductorio y máximo 2 rayas largas '—' en todo el HTML/copy (usa '·', ':' o comas).",
-  "Usa datos, etiquetas y microcopy específicos del dominio real del usuario."
-];
-
-const IMPECCABLE_ANTISLOP_GUARDRAILS = [
-  "Cero fuentes sobreusadas de IA (NO uses Inter, Roboto, Fraunces, Geist, Plus Jakarta Sans, Space Grotesk ni Instrument Sans; elige tipografías con carácter real como DM Sans, Manrope, Bricolage Grotesque, Syne, Oswald, Newsreader, IBM Plex Sans/Mono).",
-  "Máximo 2 rayas largas ('—' / '--') en todo el texto visible; evita gradient-text (`bg-clip-text`), paletas dark+indigo genéricas, emojis como iconos UI y `border-l-4` decorativo.",
-  "Gate obligatorio: al terminar ejecuta `canvas_snapshot_prototype` y confirma `mustFixBeforeFinish: false` con **0 hallazgos en Impeccable (`impeccableFindingsCount: 0`)**, **0 errores DOM/WCAG** en Desktop, Mobile 390px, 720p y 2K/4K, y **0 P0 Anti-Slop**."
-];
-
-const RESPONSIVE_FLUID_RULES = [
-  "Multi-resolución real (Mobile 390px → Laptop 720p → 1080p → 2K QHD → 4K UHD): prohibido diseñar para un solo tamaño fijo en px.",
-  "En Mobile (<= 768px): reflow estructural en Flex/Grid (nunca dejes bloques `position: absolute` ni `min-width > 340px` solapando texto o botones); titulares con `clamp()` seguro para 390px y targets táctiles >= 44×44px.",
-  "En pantallas grandes (1080p / 2K / 4K) y compactas (720p): para heroes full-bleed usa escala fluida acoplada al viewport (`rem` escalado con `min(vw, vh)` y `min-height: 100svh`, sin techos bajos rígidos que dejen vacíos muertos en 2K/4K ni `min-height: 760px` que recorte en 720p); para web apps/landings multi-sección usa contenedores fluidos (`max-width: clamp(1140px, 84vw, 1840px)`) y prosa <= 65ch."
-];
-
-function formatComplexityHeader(c: ComplexityClassification): string[] {
+function formatCuratedReferencesBlock(refs: CuratedReferenceMatch[]): string[] {
+  if (!refs || refs.length === 0) return [];
   return [
-    `executionTier: ${c.tier}`,
-    `recommendedModel: ${c.recommendedModel} (${c.modelLabel})`,
-    `skipSnapshot: ${c.skipSnapshot ? "true" : "false"}`,
-    `useMultiAgent: ${c.useMultiAgent ? "true" : "false"}`,
-    `complexityReason: ${c.reason}`
+    "",
+    `## Referencias Curadas de tu Biblioteca Global (${refs.length})`,
+    `- **Regla de oro:** úsalas como inspiración estructural (proporciones, ritmo, jerarquía tipográfica y decisiones en *Por qué funciona*). Nunca copies la marca, copy ni paleta literal del sitio fuente.`,
+    ...refs.flatMap((ref, idx) => [
+      `${idx + 1}. **${ref.title}** (\`${ref.category}\` · ${ref.sourceHostname} · tono \`${ref.tone}\` · densidad \`${ref.density}\`)`,
+      `   - Anatomía: ${ref.layoutAnatomy}`,
+      ...(ref.whyItWorks.length > 0
+        ? [`   - Por qué funciona: ${ref.whyItWorks.join(" | ")}`]
+        : []),
+      ...(ref.avoidCopying.length > 0
+        ? [`   - NO copiar: ${ref.avoidCopying.join(" | ")}`]
+        : []),
+      `   - Captura visual (opcional \`read_file\`): ${ref.desktopImagePath}`
+    ])
   ];
 }
 
@@ -73,6 +62,42 @@ export interface DispatchResult {
   dispatched: boolean;
   reason?: string;
   conversationId?: string;
+  startedNewConversation?: boolean;
+}
+
+function extractConversationId(stdout: string): string | null {
+  const trimmed = stdout.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    const resp =
+      parsed && typeof parsed.response === "object" && parsed.response !== null
+        ? (parsed.response as Record<string, unknown>)
+        : null;
+    const candidates = [
+      parsed.conversationId,
+      parsed.conversation_id,
+      parsed.cascadeId,
+      parsed.cascade_id,
+      parsed.id,
+      resp?.conversationId,
+      resp?.conversation_id,
+      resp?.cascadeId,
+      resp?.cascade_id,
+      resp?.id
+    ];
+    for (const c of candidates) {
+      if (typeof c === "string" && c.trim().length > 0) {
+        return c.trim();
+      }
+    }
+  } catch {
+    // Fallback to UUID extraction from plain text stdout
+  }
+  const uuidMatch = trimmed.match(
+    /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
+  );
+  return uuidMatch ? uuidMatch[0] : null;
 }
 
 export class AntigravityDispatcher {
@@ -145,22 +170,16 @@ export class AntigravityDispatcher {
   }
 
   private buildCommentPrompt(comment: CanvasComment, prototype: PrototypeMeta | null): string {
-    const complexity = classifyTaskComplexity({
-      kind: "comment",
-      prompt: comment.body,
-      hasDomAnchor: Boolean(comment.dom)
-    });
     const lines: string[] = [
       `[Riquex Canvas Design — Comentario de Diseño]`,
       `commentId: ${comment.id}`,
       `anchorType: ${comment.anchorType}`,
-      ...formatComplexityHeader(complexity),
       prototype ? `prototypeId: ${prototype.id} ("${prototype.title}")` : `prototypeId: (canvas general)`,
       prototype
         ? `prototypeFile: ${this.store.prototypeHtmlPath(prototype.id)}`
         : `workspacePrototypesDir: ${this.store.prototypesDir}`,
       `designTokensFile: ${path.join(this.store.designSystemDir, "tokens.css")}`,
-      ...(complexity.includeSkillDigest && prototype?.designSkill
+      ...(prototype?.designSkill
         ? [
             `designSkillId: ${prototype.designSkill.id}`,
             `designSkillName: ${prototype.designSkill.name}`,
@@ -217,19 +236,16 @@ export class AntigravityDispatcher {
     lines.push(
       ``,
       `## Protocolo de respuesta`,
-      `1. Si tienes las herramientas MCP de \`riquex-canvas\`, llama a \`canvas_update_comment\` con commentId="${comment.id}" y status="in_progress".`,
-      `2. Edita directamente el archivo del prototipo indicado arriba (el canvas se recargará en vivo automáticamente al guardar).`,
+      `1. Llama a \`canvas_update_comment\` con commentId="${comment.id}" y status="in_progress".`,
+      prototype
+        ? `2. Aplica el cambio directamente en el frame "${prototype.id}" usando \`canvas_update_prototype\` (o editando \`prototypeFile\`). El canvas recargará en vivo automáticamente.`
+        : `2. Aplica el cambio solicitado sobre el canvas.`,
       `3. Al terminar, llama a \`canvas_update_comment\` con commentId="${comment.id}", status="resolved" y un breve reply resumiendo el cambio.`
     );
 
     return lines.join("\n");
   }
 
-  /**
-   * Strict Guardrail:
-   * Only dispatches to Antigravity when the prototype/comment has an explicit linkedConversationId.
-   * If no artifact/prototype is linked to a conversation, NOTHING happens.
-   */
   async dispatchComment(commentId: string): Promise<DispatchResult> {
     const comment = await this.store.getComment(commentId);
     if (!comment) {
@@ -240,7 +256,6 @@ export class AntigravityDispatcher {
       ? await this.store.getPrototype(comment.prototypeId)
       : null;
 
-    // Resolve linked conversation strictly from prototype or comment
     const targetConversationId =
       prototype?.linkedConversationId ?? comment.linkedConversationId ?? null;
 
@@ -263,7 +278,6 @@ export class AntigravityDispatcher {
     });
     if (queued) this.onCommentChanged(queued);
 
-    // Serialize execution per prototypeId to prevent conflicting concurrent file edits
     const queueKey = comment.prototypeId || "canvas-global";
     const prev = this.queues.get(queueKey) ?? Promise.resolve();
 
@@ -330,100 +344,79 @@ export class AntigravityDispatcher {
     promptText: string,
     options?: {
       skill?: DesignSkillRef | null;
-      workflowPlan?: ResolvedWorkflowPlan | null;
       designSystem?: DesignSystemRef | null;
       selectedPrototypeId?: string | null;
+      targetPrototype?: PrototypeMeta | null;
       attachments?: Array<{ name: string; filePath: string }>;
+      curatedReferences?: CuratedReferenceMatch[];
     }
   ): Promise<DispatchResult> {
-    if (!conversationId) {
+    const startingNewConversation = !conversationId;
+    if (startingNewConversation && !this.isAgentApiAvailable()) {
       return {
         dispatched: false,
-        reason: "Esta conversación no está vinculada. Vincula una conversación para generar o editar artefactos."
+        reason: "Esta conversación no está vinculada y agentapi no está disponible en este entorno."
       };
     }
 
     const prototypes = await this.store.listPrototypes();
-    const linkedPrototypes = prototypes.filter((p) => p.linkedConversationId === conversationId);
+    const linkedPrototypes = conversationId
+      ? prototypes.filter((p) => p.linkedConversationId === conversationId)
+      : [];
     const skill = options?.skill ?? null;
-    const wf = options?.workflowPlan ?? null;
     const designSystem = options?.designSystem ?? null;
     const attachments = options?.attachments ?? [];
-    const complexity = classifyTaskComplexity({
-      kind: wf ? "workflow" : "canvas-prompt",
-      prompt: promptText,
-      workflowId: wf?.workflowId ?? null,
-      frameCount: wf?.frameCount ?? 1,
-      hasSelectedPrototype: Boolean(options?.selectedPrototypeId),
-      attachmentCount: attachments.length
-    });
-    const skillDigest =
-      complexity.includeSkillDigest
-        ? extractSkillContractDigest(
-            wf?.primaryReferenceFile || wf?.primarySkill?.skillFile || skill?.skillFile || "",
-            1000
-          )
-        : null;
+    const curatedReferences = options?.curatedReferences ?? [];
+
     const dsRegistry = new DesignSystemRegistry(this.store);
-    const dsTokensSummary =
-      complexity.includeSkillDigest && designSystem
-        ? await dsRegistry.extractTokensSummary(designSystem.id, 800)
-        : null;
+    const dsTokensSummary = designSystem
+      ? await dsRegistry.extractTokensSummary(designSystem.id, 900)
+      : null;
+
+    const targetProto = options?.targetPrototype ?? null;
+    const selectedProto = options?.selectedPrototypeId
+      ? prototypes.find((p) => p.id === options.selectedPrototypeId) ?? null
+      : null;
+
+    const fastPathSkillBlock = skill
+      ? buildOfficialFastPathSkillBlock({
+          primarySkill: skill,
+          prompt: promptText,
+          viewport: targetProto?.viewport ?? selectedProto?.viewport ?? "desktop"
+        })
+      : [];
 
     const lines = [
-      wf
-        ? `[Riquex Canvas Design — Flujo de Diseño]`
-        : `[Riquex Canvas Design — Prompt desde el Canvas]`,
-      `conversationId: ${conversationId}`,
-      ...formatComplexityHeader(complexity),
+      `[Riquex Canvas Design — Prompt desde el Canvas]`,
+      `conversationId: ${conversationId ?? "(nueva conversación — usa tu conversationId actual en linkedConversationId)"}`,
       `linkedPrototypes: ${
         linkedPrototypes.length > 0
           ? linkedPrototypes.map((p) => `${p.id} ("${p.title}")`).join(", ")
-          : "(ninguno aún — puedes crear el primero con canvas_create_prototype)"
+          : "(ninguno aún)"
       }`,
-      ...(options?.selectedPrototypeId
-        ? [`selectedPrototypeId: ${options.selectedPrototypeId}`]
+      ...(targetProto
+        ? [
+            `prototypeId: ${targetProto.id} ("${targetProto.title}")`,
+            `prototypeFile: ${this.store.prototypeHtmlPath(targetProto.id)}`,
+            `viewport: ${targetProto.viewport} (${targetProto.width}x${targetProto.height})`
+          ]
+        : []),
+      ...(selectedProto
+        ? [
+            `selectedPrototypeId: ${selectedProto.id} ("${selectedProto.title}")`,
+            `selectedPrototypeFile: ${this.store.prototypeHtmlPath(selectedProto.id)}`
+          ]
         : []),
       `workspacePrototypesDir: ${this.store.prototypesDir}`,
       `designTokensFile: ${path.join(this.store.designSystemDir, "tokens.css")}`,
-      ...(wf
+      ...(skill
         ? [
-            `workflowId: ${wf.workflowId} ("${wf.workflowName}")`,
-            `register: ${wf.register}`,
-            `recommendedViewport: ${wf.recommendedViewport}`,
-            ...(wf.classification
-              ? [`autoRoutingReason: ${wf.classification.reason}`]
-              : []),
-            ...(wf.primarySkill
-              ? [
-                  `primarySkillId: ${wf.primarySkill.id}`,
-                  `primarySkillName: ${wf.primarySkill.name}`,
-                  `primarySkillFile: ${wf.primarySkill.skillFile}`,
-                  ...(wf.primaryReferenceFile
-                    ? [`primaryReferenceFile: ${wf.primaryReferenceFile}`]
-                    : [])
-                ]
-              : []),
-            ...(wf.secondarySkill
-              ? [
-                  `secondarySkillId: ${wf.secondarySkill.id}`,
-                  `secondarySkillFile: ${wf.secondarySkill.skillFile}`,
-                  ...(wf.secondaryReferenceFile
-                    ? [`secondaryReferenceFile: ${wf.secondaryReferenceFile}`]
-                    : [])
-                ]
-              : []),
-            ...(wf.qaReferenceFile ? [`qaReferenceFile: ${wf.qaReferenceFile}`] : []),
-            `useMobbinPatterns: ${wf.useMobbinPatterns ? "true" : "false"}`
+            `designSkillId: ${skill.id}`,
+            `designSkillName: ${skill.name}`,
+            `designSkillFile: ${skill.skillFile}`,
+            `designSkillDir: ${skill.skillDir}`
           ]
-        : skill
-          ? [
-              `designSkillId: ${skill.id}`,
-              `designSkillName: ${skill.name}`,
-              `designSkillFile: ${skill.skillFile}`,
-              `designSkillDir: ${skill.skillDir}`
-            ]
-          : [`designSkill: Libre (sin skill específica)`]),
+        : [`designSkill: Libre (sin skill específica)`]),
       ...(designSystem
         ? [
             `designSystemId: ${designSystem.id}`,
@@ -437,54 +430,14 @@ export class AntigravityDispatcher {
         ? [
             ``,
             `## Imágenes de referencia adjuntas (${attachments.length})`,
-            `Inspecciona estas imágenes con \`read_file\` en paralelo antes de diseñar o responder:`,
+            `Inspecciona estas imágenes con \`read_file\` en paralelo antes de diseñar:`,
             ...attachments.map((a, i) => `${i + 1}. ${a.filePath} (${a.name})`)
           ]
         : []),
       ``,
       `## Solicitud del usuario`,
       promptText,
-      ...(wf
-        ? [
-            ``,
-            `## Reglas del Flujo (${wf.workflowName})`,
-            ...wf.platformRules.map((r) => `- ${r}`),
-            ``,
-            `## Clichés IA estrictamente prohibidos`,
-            ...wf.forbiddenCliches.map((c) => `- NO: ${c}`),
-            ...(complexity.includeSkillDigest
-              ? [
-                  ``,
-                  `## Reglas de Copy Humano (Humanizer${wf.copySkill ? ` · ${wf.copySkill.skillFile}` : ""})`,
-                  ...HUMANIZER_COMPACT_RULES.map((r) => `- ${r}`),
-                  ``,
-                  `## Guardrails Anti-Slop (Impeccable detect.mjs — 0 hallazgos obligatorio)`,
-                  ...IMPECCABLE_ANTISLOP_GUARDRAILS.map((r) => `- ${r}`),
-                  ...(wf.recommendedViewport !== "mobile"
-                    ? [
-                        ``,
-                        `## Contrato Multi-Resolución (Mobile + 720p + 1080p + 2K/4K)`,
-                        ...RESPONSIVE_FLUID_RULES.map((r) => `- ${r}`)
-                      ]
-                    : [])
-                ]
-              : []),
-            ...(wf.useMobbinPatterns && complexity.includeSkillDigest
-              ? [
-                  ``,
-                  `## Referencias de apps reales (Mobbin)`,
-                  `- Consulta brevemente patrones de UX/layout en producción con Mobbin (\`search_screens\` / \`search_flows\`) para la ergonomía y jerarquía de la pantalla, manteniendo tu propia identidad visual.`
-                ]
-              : [])
-          ]
-        : []),
-      ...(skillDigest
-        ? [
-            ``,
-            `## Contrato Activo de la Skill (${wf?.primarySkill?.name || skill?.name || "Diseño"})`,
-            skillDigest
-          ]
-        : []),
+      ...formatCuratedReferencesBlock(curatedReferences),
       ...(dsTokensSummary && designSystem
         ? [
             ``,
@@ -494,237 +447,49 @@ export class AntigravityDispatcher {
             "```"
           ]
         : []),
-      ...(complexity.useMultiAgent
-        ? [
-            ``,
-            `## Modo Multi-Agente Paralelo (recomendado para múltiples pantallas)`,
-            `- Esta solicitud abarca múltiples frames/pantallas. Crea primero los frames necesarios con \`canvas_create_prototype\` y luego lanza subagentes en paralelo con \`invoke_subagent(TypeName: "self", Role: ..., Prompt: ...)\` (1 subagente por frame) asignando a cada uno su \`agentId\`, \`name\`, \`colorHue\` y llamando a \`canvas_agent_presence\` para mostrar sus cursores en vivo en el canvas.`
-          ]
-        : []),
+      ...fastPathSkillBlock,
       ``,
-      [
-        attachments.length > 0
-          ? `Abre primero todas las imágenes adjuntas con \`read_file\` para tomar su referencia visual exacta.`
-          : "",
-        wf
-          ? `Ejecuta el flujo en orden: (0) define un Contrato Visual interno de 6 líneas (registro ${wf.register}, referencia real del sector, paleta OKLCH, par tipográfico, copy realista y 3 clichés prohibidos); (1) lee ${wf.primaryReferenceFile ? `\`primaryReferenceFile\` (${wf.primaryReferenceFile}) y \`primarySkillFile\`` : wf.primarySkill ? `\`primarySkillFile\` (${wf.primarySkill.skillFile})` : "tu criterio limpio"}; (2) ${designSystem ? `prioriza al 100% los colores, superficies, fuentes y radios del Design System "${designSystem.name}" enlazando \`${designSystem.tokensUrl}\`` : "construye el diseño sin patrones genéricos de IA"}; (3) tras guardar, ejecuta \`canvas_snapshot_prototype\` y revisa las capturas + \`domHealth\` + \`antiSlopReport\`. Si \`mustFixBeforeFinish\` es true, corrige TODOS los selectores reportados y confirma con un re-snapshot en 0 defectos antes de responder.`
-          : skill
-            ? `Lee \`designSkillFile\` (${skill.skillFile}) antes de diseñar y sigue sus directrices.`
-            : `Diseña con criterio limpio y directo (sin cargar skills adicionales).`,
-        !wf && designSystem
-          ? `Usa el Design System "${designSystem.name}": lee \`designSystemTokensFile\` (${designSystem.tokensFile}) y \`designSystemDocFile\` (${designSystem.docFile}), y enlaza \`<link rel="stylesheet" href="${designSystem.tokensUrl}" />\` en el HTML.`
-          : "",
-        `Usa \`canvas_create_prototype\` (pasando linkedConversationId="${conversationId}"${wf ? `, workflowId="${wf.workflowId}"` : ""}${wf?.primarySkill ? `, designSkillId="${wf.primarySkill.id}"` : skill ? `, designSkillId="${skill.id}"` : ""}${designSystem ? `, designSystemId="${designSystem.id}"` : ""}) si vas a crear un frame nuevo, o edita el archivo HTML del prototipo seleccionado.`
-      ]
-        .filter(Boolean)
-        .join(" ")
-    ];
-
-    try {
-      await this.runAgentApi([
-        "send-message",
-        `--title=${wf ? `Flujo: ${wf.shortLabel}` : skill ? `Canvas (${skill.name})` : "Canvas Prompt"}`,
-        conversationId,
-        lines.join("\n")
-      ]);
-      return { dispatched: true, conversationId };
-    } catch (err) {
-      return {
-        dispatched: false,
-        reason: err instanceof Error ? err.message : String(err)
-      };
-    }
-  }
-
-  /**
-   * Dispatches a structured role-separated Design Workflow (1 frame or 3 exploratory frames)
-   * with Phase 0 Visual Contract, single primary Art Director skill, platform constraints,
-   * and mandatory Live Browser + Anti-Slop verification gate.
-   */
-  async dispatchWorkflowFrames(params: {
-    conversationId: string;
-    prompt: string;
-    plan: ResolvedWorkflowPlan;
-    designSystem?: DesignSystemRef | null;
-    targets: PrototypeMeta[];
-  }): Promise<DispatchResult> {
-    const { conversationId, prompt, plan, designSystem, targets } = params;
-    if (targets.length === 0) {
-      return { dispatched: false, reason: "No hay frames objetivo para diseñar." };
-    }
-
-    const isExplore = targets.length > 1;
-    const complexity = classifyTaskComplexity({
-      kind: "workflow",
-      prompt,
-      workflowId: plan.workflowId,
-      frameCount: targets.length
-    });
-    const skillDigest = extractSkillContractDigest(
-      plan.primaryReferenceFile || plan.primarySkill?.skillFile || "",
-      1000
-    );
-    const dsRegistry = new DesignSystemRegistry(this.store);
-    const dsTokensSummary = designSystem
-      ? await dsRegistry.extractTokensSummary(designSystem.id, 800)
-      : null;
-
-    const lines: string[] = [
-      `[Riquex Canvas Design — Flujo de Diseño]`,
-      `conversationId: ${conversationId}`,
-      ...formatComplexityHeader(complexity),
-      `workflowId: ${plan.workflowId} ("${plan.workflowName}")`,
-      `register: ${plan.register}`,
-      ...(plan.classification
-        ? [`autoRoutingReason: ${plan.classification.reason}`]
-        : []),
-      `designTokensFile: ${path.join(this.store.designSystemDir, "tokens.css")}`,
-      ...(plan.primarySkill
-        ? [
-            `primarySkillId: ${plan.primarySkill.id}`,
-            `primarySkillName: ${plan.primarySkill.name}`,
-            `primarySkillFile: ${plan.primarySkill.skillFile}`,
-            ...(plan.primaryReferenceFile
-              ? [`primaryReferenceFile: ${plan.primaryReferenceFile}`]
-              : [])
-          ]
-        : []),
-      ...(plan.secondarySkill
-        ? [
-            `secondarySkillId: ${plan.secondarySkill.id}`,
-            `secondarySkillName: ${plan.secondarySkill.name}`,
-            `secondarySkillFile: ${plan.secondarySkill.skillFile}`,
-            ...(plan.secondaryReferenceFile
-              ? [`secondaryReferenceFile: ${plan.secondaryReferenceFile}`]
-              : [])
-          ]
-        : []),
-      ...(plan.qaReferenceFile ? [`qaReferenceFile: ${plan.qaReferenceFile}`] : []),
-      `useMobbinPatterns: ${plan.useMobbinPatterns ? "true" : "false"}`,
+      `## Ejecución`,
+      skill
+        ? `1. Aplica directamente las reglas oficiales pre-cargadas arriba (NO gastes turnos extra releyendo skills ya inyectadas inline; solo usa \`read_file\` si necesitas una skill condicional extra).`
+        : `1. Diseña con criterio limpio y directo (modo Libre).`,
       ...(designSystem
         ? [
-            `designSystemId: ${designSystem.id}`,
-            `designSystemName: ${designSystem.name}`,
-            `designSystemTokensFile: ${designSystem.tokensFile}`,
-            `designSystemTokensUrl: ${designSystem.tokensUrl}`,
-            `designSystemDocFile: ${designSystem.docFile}`
+            `   - Respeta el Design System "${designSystem.name}": lee \`designSystemTokensFile\` y \`designSystemDocFile\`, y enlaza \`<link rel="stylesheet" href="${designSystem.tokensUrl}" />\` usando sus variables \`--ds-*\`.`
           ]
         : []),
-      ``
+      targetProto
+        ? `2. El frame "${targetProto.id}" ya fue creado en el canvas con la pantalla de carga activa. Escribe el código completo (\`tsx\` + \`headHtml\`, o \`html\`) directamente sobre ESE mismo frame usando \`canvas_update_prototype\` (NUNCA crees un segundo frame duplicado).`
+        : selectedProto
+          ? `2. Si el usuario pide modificar el frame seleccionado ("${selectedProto.id}"), actualízalo in-place con \`canvas_update_prototype\` (NUNCA crees frames duplicados). Si pide un artefacto nuevo distinto, llama primero a \`canvas_begin_prototype\` y luego rellénalo con \`canvas_update_prototype\`.`
+          : `2. Crea el artefacto con \`canvas_create_prototype\` pasando \`tsx\` + \`headHtml\` (o \`html\` completo) y \`linkedConversationId="${conversationId ?? "<tu conversationId actual>"}"\`${skill ? `, \`designSkillId="${skill.id}"\`` : ""}${designSystem ? `, \`designSystemId="${designSystem.id}"\`` : ""}. Para iteraciones posteriores, usa siempre \`canvas_update_prototype\`.`,
+      `3. Tras actualizar, revisa los hallazgos estáticos devueltos y ejecuta 1 vez \`canvas_snapshot_prototype\` abriendo \`capturePaths\` + \`mobileCapturePaths\` en paralelo con \`read_file\` para verificar Desktop y Mobile antes de responder.`
     ];
 
-    const roster = this.agents
-      ? this.agents.buildRosterForTargets(
-          targets.map((p) => ({ id: p.id, title: p.title, roleHint: plan.shortLabel }))
-        )
-      : [];
-    if (roster.length > 0 && this.agents) {
-      void this.agents.seedRosterPresence(roster, `Planificando ${plan.shortLabel}…`);
-    }
-
-    if (isExplore) {
-      lines.push(`## Frames de Exploración (${targets.length} direcciones ortogonales)`);
-      targets.forEach((p, idx) => {
-        lines.push(
-          `${idx + 1}. prototypeId: ${p.id} ("${p.title}")`,
-          `   - prototypeFile: ${this.store.prototypeHtmlPath(p.id)}`,
-          `   - viewport: ${p.viewport} (${p.width}x${p.height})`
-        );
-      });
-      lines.push(...formatMultiAgentRosterBlock(roster));
-    } else {
-      const p = targets[0];
-      lines.push(
-        `prototypeId: ${p.id}`,
-        `prototypeTitle: "${p.title}"`,
-        `prototypeFile: ${this.store.prototypeHtmlPath(p.id)}`,
-        `viewport: ${p.viewport} (${p.width}x${p.height})`
-      );
-    }
-
-    lines.push(
-      ``,
-      `## Brief del usuario`,
-      prompt,
-      ``,
-      `## Reglas específicas del flujo (${plan.workflowName})`,
-      ...plan.platformRules.map((r) => `- ${r}`),
-      ``,
-      `## Clichés de IA estrictamente prohibidos`,
-      ...plan.forbiddenCliches.map((c) => `- NO: ${c}`),
-      ``,
-      `## Reglas de Copy Humano (Humanizer${plan.copySkill ? ` · ${plan.copySkill.skillFile}` : ""})`,
-      ...HUMANIZER_COMPACT_RULES.map((r) => `- ${r}`),
-      ``,
-      `## Guardrails Anti-Slop (Impeccable detect.mjs — 0 hallazgos obligatorio)`,
-      ...IMPECCABLE_ANTISLOP_GUARDRAILS.map((r) => `- ${r}`),
-      ...(plan.recommendedViewport !== "mobile"
-        ? [
-            ``,
-            `## Contrato Multi-Resolución (Mobile + 720p + 1080p + 2K/4K)`,
-            ...RESPONSIVE_FLUID_RULES.map((r) => `- ${r}`)
-          ]
-        : []),
-      ...(skillDigest
-        ? [
-            ``,
-            `## Contrato Activo de la Skill (${plan.primarySkill?.name || plan.workflowName})`,
-            skillDigest
-          ]
-        : []),
-      ...(dsTokensSummary && designSystem
-        ? [
-            ``,
-            `## Tokens Activos del Design System (${designSystem.name})`,
-            "```css",
-            dsTokensSummary,
-            "```"
-          ]
-        : []),
-      ...(complexity.useMultiAgent
-        ? [
-            ``,
-            `## Modo Multi-Agente Paralelo (recomendado para múltiples pantallas)`,
-            `- Esta solicitud abarca múltiples frames/pantallas. Crea primero los frames necesarios con \`canvas_create_prototype\` y luego lanza subagentes en paralelo con \`invoke_subagent(TypeName: "self", Role: ..., Prompt: ...)\` (1 subagente por frame) asignando a cada uno su \`agentId\`, \`name\`, \`colorHue\` y llamando a \`canvas_agent_presence\` para mostrar sus cursores en vivo en el canvas.`
-          ]
-        : []),
-      ...(plan.useMobbinPatterns
-        ? [
-            ``,
-            `## Patrones de apps reales (Mobbin activado)`,
-            `- Antes de maquetar, consulta 2–3 patrones reales en Mobbin (\`search_screens\` / \`search_flows\`) para inspirarte en la ergonomía e interacción real del producto (manteniendo tu propia identidad visual).`
-          ]
-        : []),
-      ``,
-      `## Protocolo obligatorio de ejecución`,
-      `0. **Fase 0 (Contrato Visual, 6 líneas mentales antes de escribir HTML):** fija registro (${plan.register}), referencia real del sector, paleta OKLCH anclada, par tipográfico con intención, copy 100% realista y 3 clichés prohibidos.`,
-      plan.primarySkill
-        ? `1. **Director de Arte único:** lee \`primarySkillFile\` (${plan.primarySkill.skillFile})${plan.primaryReferenceFile ? ` y \`primaryReferenceFile\` (${plan.primaryReferenceFile})` : ""}.${plan.secondarySkill ? ` Si aporta a la estructura del dominio, consulta puntualmente ${plan.secondaryReferenceFile || plan.secondarySkill.skillFile} sin contradecir la estética del director primario.` : ""}`
-        : `1. Diseña con dirección visual propia y limpia.`,
-      ...(designSystem
-        ? [
-            `   - **Prioridad absoluta al Design System "${designSystem.name}":** lee \`designSystemTokensFile\` (${designSystem.tokensFile}) y \`designSystemDocFile\` (${designSystem.docFile}), enlaza \`<link rel="stylesheet" href="${designSystem.tokensUrl}" />\` en \`<head>\` y construye toda la UI con sus variables \`--ds-*\`.`
-          ]
-        : []),
-      isExplore
-        ? `2. Escribe cada uno de los ${targets.length} archivos \`prototypeFile\` con direcciones visuales y estructurales realmente distintas (NO clones recoloreados).`
-        : `2. Escribe el HTML completo, autocontenido y funcional directamente en \`prototypeFile\`.`,
-      `3. **Gate obligatorio (Navegador Real + Anti-Slop):** tras guardar ${isExplore ? "cada frame" : "el frame"}, llama a \`canvas_snapshot_prototype\` y abre TODAS las capturas en \`capturePaths\` con \`read_file\` en paralelo.`,
-      `4. **Candado \`mustFixBeforeFinish\`:** si el resultado devuelve \`mustFixBeforeFinish: true\` (desbordamientos/recortes, solapamientos, contraste WCAG < 4.5:1, fuentes caídas, imágenes rotas/deformadas, secciones en opacity:0, targets pequeños en mobile o hallazgos Anti-Slop P0), **NO des el trabajo por terminado** — corrige cada selector reportado en \`prototypeFile\` y ejecuta 1 re-snapshot de confirmación hasta que queden 0 defectos bloqueantes.`
-    );
-
-    const title = isExplore
-      ? `Explorar ×${targets.length}: ${targets[0].title.replace(/\s+—.*$/, "")}`
-      : `${plan.shortLabel}: ${targets[0].title}`;
+    const title = skill ? `Canvas (${skill.name})` : "Canvas Prompt";
 
     try {
+      if (startingNewConversation) {
+        const { stdout } = await this.runAgentApi([
+          "new-conversation",
+          `--title=${title}`,
+          lines.join("\n")
+        ]);
+        const newConvId = extractConversationId(stdout);
+        return {
+          dispatched: true,
+          conversationId: newConvId ?? undefined,
+          startedNewConversation: true
+        };
+      }
+
       await this.runAgentApi([
         "send-message",
         `--title=${title}`,
-        conversationId,
+        conversationId!,
         lines.join("\n")
       ]);
-      return { dispatched: true, conversationId };
+      return { dispatched: true, conversationId: conversationId! };
     } catch (err) {
       return {
         dispatched: false,
@@ -734,14 +499,14 @@ export class AntigravityDispatcher {
   }
 
   /**
-   * Dispatches a structured frame design (or multi-skill comparison / redesign) job
-   * referencing only the chosen skillFile path(s) to minimize token usage.
+   * Dispatches a structured frame design (or multi-skill comparison / redesign) job.
    */
   async dispatchDesignFrames(params: {
     conversationId: string;
     prompt: string;
     mode: "create" | "redesign";
     designSystem?: DesignSystemRef | null;
+    curatedReferences?: CuratedReferenceMatch[];
     targets: Array<{
       prototype: PrototypeMeta;
       skill: DesignSkillRef | null;
@@ -749,7 +514,14 @@ export class AntigravityDispatcher {
       sourcePrototypeId?: string;
     }>;
   }): Promise<DispatchResult> {
-    const { conversationId, prompt, mode, targets, designSystem: sharedDesignSystem } = params;
+    const {
+      conversationId,
+      prompt,
+      mode,
+      targets,
+      designSystem: sharedDesignSystem,
+      curatedReferences = []
+    } = params;
     if (targets.length === 0) {
       return { dispatched: false, reason: "No hay frames objetivo para diseñar." };
     }
@@ -760,6 +532,11 @@ export class AntigravityDispatcher {
       : mode === "redesign"
         ? `[Riquex Canvas Design — Rediseñar Frame]`
         : `[Riquex Canvas Design — Diseñar Frame]`;
+
+    const dsRegistry = new DesignSystemRegistry(this.store);
+    const dsTokensSummary = sharedDesignSystem
+      ? await dsRegistry.extractTokensSummary(sharedDesignSystem.id, 900)
+      : null;
 
     const lines: string[] = [
       header,
@@ -842,27 +619,34 @@ export class AntigravityDispatcher {
       );
     }
 
-    const hasDesktopTarget = targets.some((t) => t.prototype.viewport !== "mobile");
+    const singleFastPathBlock =
+      !isMulti && targets[0]?.skill
+        ? buildOfficialFastPathSkillBlock({
+            primarySkill: targets[0].skill,
+            prompt,
+            viewport: targets[0].prototype.viewport
+          })
+        : [];
+
     lines.push(
       ``,
       `## Brief del usuario`,
       prompt,
-      ``,
-      `## Reglas de Copy Humano (Humanizer)`,
-      ...HUMANIZER_COMPACT_RULES.map((r) => `- ${r}`),
-      ``,
-      `## Guardrails Anti-Slop (Impeccable detect.mjs — 0 hallazgos obligatorio)`,
-      ...IMPECCABLE_ANTISLOP_GUARDRAILS.map((r) => `- ${r}`),
-      ...(hasDesktopTarget
+      ...formatCuratedReferencesBlock(curatedReferences),
+      ...(dsTokensSummary && sharedDesignSystem
         ? [
             ``,
-            `## Contrato Multi-Resolución (Mobile + 720p + 1080p + 2K/4K)`,
-            ...RESPONSIVE_FLUID_RULES.map((r) => `- ${r}`)
+            `## Tokens Activos del Design System (${sharedDesignSystem.name})`,
+            "```css",
+            dsTokensSummary,
+            "```"
           ]
         : []),
+      ...singleFastPathBlock,
       ``,
       `## Instrucciones de ejecución`
     );
+
     if (isMulti) {
       lines.push(
         `1. Lee cada \`designSkillFile\` único listado arriba antes de diseñar su frame correspondiente.`,
@@ -871,25 +655,25 @@ export class AntigravityDispatcher {
               `   - Respeta además el Design System "${sharedDesignSystem.name}": lee \`designSystemTokensFile\` y \`designSystemDocFile\`, y enlaza \`<link rel="stylesheet" href="${sharedDesignSystem.tokensUrl}" />\` en cada frame.`
             ]
           : []),
-        `2. Diseña cada \`prototypeFile\` siguiendo estrictamente la filosofía y estética de SU skill asignada para que el usuario pueda comparar las diferencias reales lado a lado en el canvas.`,
-        `3. Al guardar cada HTML, el canvas recargará automáticamente el frame en vivo. Luego ejecuta \`canvas_snapshot_prototype\` para verificar visualmente cada frame.`
+        `2. Actualiza cada frame con \`canvas_update_prototype\` siguiendo fielmente la filosofía y estética de SU skill asignada para que el usuario compare diferencias reales lado a lado.`,
+        `3. Luego ejecuta \`canvas_snapshot_prototype\` en cada frame y abre las capturas con \`read_file\` para verificar Desktop y Mobile.`
       );
     } else {
       const t = targets[0];
       const ds = t.designSystem ?? sharedDesignSystem ?? null;
       lines.push(
         t.skill
-          ? `1. Lee obligatoriamente \`designSkillFile\` (${t.skill.skillFile}) y sigue estrictamente su metodología y dirección estética.`
+          ? `1. Aplica directamente las reglas oficiales pre-cargadas arriba (NO gastes turnos extra releyendo archivos ya inyectados inline; solo lee condicionales si aplican).`
           : `1. Diseña directamente con criterio limpio y coherente (modo Libre, sin cargar skills extra).`,
         ...(ds
           ? [
-              `   - Aplica obligatoriamente el Design System "${ds.name}": lee \`designSystemTokensFile\` (${ds.tokensFile}) y \`designSystemDocFile\` (${ds.docFile}), y enlaza \`<link rel="stylesheet" href="${ds.tokensUrl}" />\` en el \`<head>\` usando sus variables CSS (\`--ds-*\`).`
+              `   - Aplica obligatoriamente el Design System "${ds.name}": lee \`designSystemTokensFile\` (${ds.tokensFile}) y \`designSystemDocFile\` (${ds.docFile}), y enlaza \`<link rel="stylesheet" href="${ds.tokensUrl}" />\` usando sus variables CSS (\`--ds-*\`).`
             ]
           : []),
         mode === "redesign"
-          ? `2. Lee el contenido actual de \`prototypeFile\` y rediséñalo por completo aplicando la dirección indicada y el brief del usuario, guardando el resultado directamente en \`prototypeFile\`.`
-          : `2. Escribe el HTML completo y funcional directamente sobre \`prototypeFile\` (el frame ya fue creado y vinculado en el canvas; al guardar recargará en vivo).`,
-        `3. Después de guardar, llama 1 vez a \`canvas_snapshot_prototype("${t.prototype.id}")\` y verifica las capturas con \`read_file\` antes de responder.`
+          ? `2. Reinterpreta y actualiza "${t.prototype.id}" in-place usando \`canvas_update_prototype\` (\`tsx\` + \`headHtml\`, o \`html\`; no crees frames extra).`
+          : `2. Escribe el código completo (\`tsx\` + \`headHtml\`, o \`html\`) directamente sobre el frame "${t.prototype.id}" usando \`canvas_update_prototype\` (el frame ya está visible con su pantalla de carga y recargará en vivo).`,
+        `3. Después de actualizar, revisa los hallazgos estáticos devueltos, llama 1 vez a \`canvas_snapshot_prototype("${t.prototype.id}")\` y verifica las capturas con \`read_file\` en paralelo (si \`mustFixBeforeFinish\` es true, corrige y re-verifica).`
       );
     }
 
@@ -931,14 +715,9 @@ export class AntigravityDispatcher {
         ? path.join(home, ".claude", "skills", skill.id, "SKILL.md").replace(/\\/g, "/")
         : null;
 
-    const complexity = classifyTaskComplexity({
-      kind: "create-skill",
-      prompt
-    });
     const lines: string[] = [
       `[Riquex Canvas Design — Crear Skill]`,
       `conversationId: ${conversationId}`,
-      ...formatComplexityHeader(complexity),
       `skillId: ${skill.id}`,
       `skillName: "${skill.name}"`,
       `skillFile: ${skill.skillFile}`,
@@ -997,7 +776,7 @@ export class AntigravityDispatcher {
 
   /**
    * Dispatches creation/extraction of a custom Design System (`tokens.css` + `system.json` + `DESIGN.md` + optional Specimen frame)
-   * from a prompt, an existing frame, or 1–6 reference images with real pixel-sampled palette data.
+   * from a prompt, a live URL (designlang), an existing frame, or 1–6 reference images with real pixel-sampled palette data.
    */
   async dispatchCreateDesignSystem(params: {
     conversationId: string;
@@ -1034,26 +813,9 @@ export class AntigravityDispatcher {
       .join(path.dirname(system.tokensFile), "system.json")
       .replace(/\\/g, "/");
 
-    const complexity = classifyTaskComplexity({
-      kind: "create-design-system",
-      prompt,
-      designSystemOrigin: origin,
-      attachmentCount: referenceImages.length
-    });
-    const skillRegistry = new DesignSkillRegistry(this.store);
-    const dsAuthoringSkill =
-      (await skillRegistry.resolveSkillRef("design-md")) ??
-      (await skillRegistry.resolveSkillRef("design-system"));
-    const designlangSkill =
-      origin === "url" ? await skillRegistry.resolveSkillRef("designlang") : null;
-    const dsAuthoringDigest = dsAuthoringSkill
-      ? extractSkillContractDigest(dsAuthoringSkill.skillFile, 1100)
-      : null;
-
     const lines: string[] = [
       `[Riquex Canvas Design — Crear Design System]`,
       `conversationId: ${conversationId}`,
-      ...formatComplexityHeader(complexity),
       `designSystemId: ${system.id}`,
       `designSystemName: "${system.name}"`,
       `mode: ${system.mode}`,
@@ -1063,18 +825,6 @@ export class AntigravityDispatcher {
       `tokensUrl: ${system.tokensUrl}`,
       `systemMetaFile: ${systemMetaFile}`,
       `docFile: ${system.docFile}`,
-      ...(dsAuthoringSkill
-        ? [
-            `designSystemGuideSkillId: ${dsAuthoringSkill.id}`,
-            `designSystemGuideSkillFile: ${dsAuthoringSkill.skillFile}`
-          ]
-        : []),
-      ...(designlangSkill
-        ? [
-            `designlangSkillId: ${designlangSkill.id}`,
-            `designlangSkillFile: ${designlangSkill.skillFile}`
-          ]
-        : []),
       ...(designlangExtraction?.ok
         ? [
             `designlangOutputDir: ${designlangExtraction.outputDir}`,
@@ -1089,7 +839,7 @@ export class AntigravityDispatcher {
               : [])
           ]
         : designlangExtraction && !designlangExtraction.ok
-          ? [`designlangCliNote: ${designlangExtraction.note || "CLI no devolvió archivos; ejecuta npx designlang o inspecciona la URL directamente."}`]
+          ? [`designlangCliNote: ${designlangExtraction.note || "CLI no devolvió archivos; ejecuta npx --yes designlang o inspecciona la URL directamente."}`]
           : []),
       ...(sourcePrototype
         ? [
@@ -1136,54 +886,38 @@ export class AntigravityDispatcher {
       ``,
       `## Brief / Instrucciones del usuario`,
       prompt?.trim() ||
-        (origin === "images"
-          ? `Analiza fielmente las ${referenceImages.length} imágenes de referencia y extrae su Design System completo (colores exactos anclados en los píxeles muestreados, tipografía y Google Fonts equivalentes, radios, bordes, elevación, espaciado y anatomía de componentes).`
-          : sourcePrototype
-            ? `Extrae el Design System real del frame "${sourcePrototype.title}" (paleta de colores, superficies, tipografías, escala, radios, bordes y componentes clave) para reutilizarlo en futuros frames.`
-            : `Crea un Design System completo, coherente y con contraste WCAG AA+ llamado "${system.name}" en modo ${system.mode}.`),
+        (origin === "url" && sourceUrl
+          ? `Extrae y sintetiza el Design System real de ${sourceUrl} (paleta exacta, tipografía, radios, sombras, elevación y anatomía de componentes).`
+          : origin === "images"
+            ? `Analiza fielmente las ${referenceImages.length} imágenes de referencia y extrae su Design System completo (colores exactos anclados en los píxeles muestreados, tipografía y Google Fonts equivalentes, radios, bordes, elevación, espaciado y anatomía de componentes).`
+            : sourcePrototype
+              ? `Extrae el Design System real del frame "${sourcePrototype.title}" (paleta de colores, superficies, tipografías, escala, radios, bordes y componentes clave) para reutilizarlo en futuros frames.`
+              : `Crea un Design System completo, coherente y con contraste WCAG AA+ llamado "${system.name}" en modo ${system.mode}.`),
       ``,
       `## Instrucciones de ejecución`,
-      ...(dsAuthoringSkill
-        ? [
-            `0. **Skill obligatoria (\`${dsAuthoringSkill.name}\`):** lee obligatoriamente \`designSystemGuideSkillFile\` (${dsAuthoringSkill.skillFile}) antes de redactar. (Omite la sección de Stitch MCP y aplica estrictamente su metodología de síntesis semántica: Atmósfera, Paleta con nombre descriptivo + código exacto + rol funcional, Reglas Tipográficas, Anatomía de Componentes con geometría/elevación y Principios de Layout).`
-          ]
-        : []),
-      ...(dsAuthoringDigest && dsAuthoringSkill
-        ? [
-            ``,
-            `### Guía activa de Design System (${dsAuthoringSkill.name})`,
-            dsAuthoringDigest,
-            ``
-          ]
-        : []),
       origin === "url" && sourceUrl
         ? designlangExtraction?.ok
-          ? [
-              `1. **Extracción real desde URL con \`designlang\` (${sourceUrl}):** lee \`designlangMarkdownFile\` y \`designlangVariablesCssFile\` / \`designlangTokensJsonFile\` ya extraídos por el servidor (y \`designlangSkillFile\` si necesitas comandos adicionales) para mapear con exactitud la paleta, tipografía, radios, sombras y componentes reales del sitio a nuestros tokens \`--ds-*\`.`
-            ].join("\n")
-          : [
-              `1. **Extracción desde URL con \`designlang\` (${sourceUrl}):** lee \`designlangSkillFile\` y ejecuta \`npx --yes designlang "${sourceUrl}" --out "${designlangExtraction?.outputDir || path.join(path.dirname(system.tokensFile), "designlang").replace(/\\/g, "/")}"${system.mode === "dark" ? " --dark" : ""}\` para extraer los tokens reales del sitio (si el sitio bloquea automatización, inspecciona su identidad visual y sintetiza los tokens con rigor sin inventar estilos genéricos).`
-            ].join("\n")
+          ? `1. **Extracción real desde URL con \`designlang\` (${sourceUrl}):** lee \`designlangMarkdownFile\` y \`designlangVariablesCssFile\` / \`designlangTokensJsonFile\` ya extraídos por el servidor para mapear con exactitud la paleta, tipografía, radios, sombras y componentes reales del sitio a nuestros tokens \`--ds-*\`.`
+          : `1. **Extracción desde URL con \`designlang\` (${sourceUrl}):** ejecuta \`npx --yes designlang "${sourceUrl}" --out "${designlangExtraction?.outputDir || path.join(path.dirname(system.tokensFile), "designlang").replace(/\\/g, "/")}"${system.mode === "dark" ? " --dark" : ""}\` para extraer los tokens reales del sitio (si el sitio bloquea automatización, inspecciona su identidad visual y sintetiza los tokens con rigor).`
         : origin === "images"
           ? [
-              `1. **Inspección multimodal obligatoria:** abre TODAS las imágenes de referencia listadas arriba en paralelo con \`read_file\`.`,
-              `   - Ancla tus colores en los **hex reales muestreados** arriba (descarta colores que pertenezcan únicamente a fotografías o ilustraciones dentro de la captura).`,
+              `1. **Inspección multimodal obligatoria:** abre TODAS las imágenes de referencia listadas arriba en paralelo con \`read_file\`. Ancla los colores en los hex reales muestreados (descartando colores que pertenezcan solo a fotografías dentro de la captura).`,
               referenceImages.length > 1
-                ? `   - **Síntesis multi-imagen:** separa lo invariante que define al sistema en todas las capturas (tokens globales) de detalles propios de una sola pantalla.`
-                : `   - Extrae las 6 dimensiones completas: (a) paleta semántica + bordes + estados, (b) tipografía y Google Font real equivalente con \`@import\`, (c) radios y elevación/sombras, (d) ritmo espacial y densidad, (e) anatomía de componentes vistos (botones, inputs, cards, chips, navegación), (f) reglas Do / Don't.`
+                ? `   - Separa lo invariante en todas las capturas (tokens globales) de detalles propios de una sola pantalla.`
+                : `   - Extrae paleta semántica, tipografía equivalente en Google Fonts con \`@import\`, radios/sombras, densidad, anatomía de componentes y reglas Do / Don't.`
             ].join("\n")
           : origin === "frame" && sourcePrototype
             ? `1. Lee \`sourcePrototypeFile\` (${this.store.prototypeHtmlPath(sourcePrototype.id)}) para extraer sus colores, tipografías, radios, superficies y patrones reales.`
             : `1. Define una identidad visual distintiva y coherente según el brief (paleta con contraste WCAG AA+, tipografía con personalidad, escala, radios y elevación).`,
-      `2. Escribe \`tokensFile\` (${system.tokensFile}) incluyendo \`@import\` de las Google Fonts necesarias y variables CSS limpias bajo \`:root\`: \`--ds-bg\`, \`--ds-bg-subtle\`, \`--ds-surface\`, \`--ds-surface-high\`, \`--ds-ink\`, \`--ds-ink-2\`, \`--ds-ink-muted\`, \`--ds-accent\`, \`--ds-on-accent\`, \`--ds-accent-2\`, \`--ds-border\`, \`--ds-border-strong\`, \`--ds-success\`, \`--ds-warn\`, \`--ds-danger\`, \`--ds-radius-sm\`, \`--ds-radius\`, \`--ds-radius-lg\`, \`--ds-shadow-sm\`, \`--ds-shadow-md\`, \`--ds-font-display\`, \`--ds-font-sans\`, \`--ds-font-mono\`. Garantiza contraste **WCAG AA >= 4.5:1** en \`ink/bg\`, \`ink/surface\` y \`on-accent/accent\`.`,
-      `3. Actualiza \`systemMetaFile\` (${systemMetaFile}) conservando \`referenceImages\` y \`sampledPalette\`, poniendo \`"status": "ready"\`, una \`"description"\` clara de 1 frase y los valores reales exactos en \`"preview"\` (\`bg\`, \`surface\`, \`ink\`, \`accent\`, \`accent2\`, \`fontDisplay\`, \`fontSans\`, \`fontMono\`, \`radius\` en hex/CSS válidos).`,
-      `4. Escribe \`docFile\` (${system.docFile}) con la especificación completa: paleta con roles, escala tipográfica, geometría/sombras, densidad, anatomía de componentes y Do's & Don'ts.`,
+      `2. Actualiza el Design System usando \`canvas_update_design_system("${system.id}", { tokensCss, designMd, description, mode, status: "ready" })\` (o escribiendo los archivos directamente):`,
+      `   - **tokensCss:** incluye \`@import\` de Google Fonts si usa fuentes custom y las variables bajo \`:root\`: \`--ds-bg\`, \`--ds-bg-subtle\`, \`--ds-surface\`, \`--ds-surface-high\`, \`--ds-ink\`, \`--ds-ink-2\`, \`--ds-ink-muted\`, \`--ds-accent\`, \`--ds-on-accent\`, \`--ds-accent-2\`, \`--ds-border\`, \`--ds-border-strong\`, \`--ds-success\`, \`--ds-warn\`, \`--ds-danger\`, \`--ds-radius-sm\`, \`--ds-radius\`, \`--ds-radius-lg\`, \`--ds-shadow-sm\`, \`--ds-shadow-md\`, \`--ds-font-display\`, \`--ds-font-sans\`, \`--ds-font-mono\`. Contraste **WCAG AA >= 4.5:1** en \`ink/bg\`, \`ink/surface\` y \`on-accent/accent\`. (Los swatches de \`preview\` se sincronizan automáticamente desde \`tokensCss\`.)`,
+      `   - **designMd (>= 300 chars, 5 pilares semánticos):** (1) Atmósfera y Tema Visual, (2) Paleta y Roles con nombre descriptivo + código exacto \`#hex\`/\`oklch\` + uso funcional, (3) Reglas Tipográficas y escala, (4) Anatomía de Componentes (geometría, radios, elevación), (5) Principios de Layout, Espaciado y Do's & Don'ts.`,
       ...(specimenPrototype
         ? [
-            `5. Construye el frame Style Guide vivo en \`specimenPrototypeFile\` (${this.store.prototypeHtmlPath(specimenPrototype.id)}), enlazando \`<link rel="stylesheet" href="${system.tokensUrl}" />\` y mostrando swatches reales con sus códigos, escala tipográfica, botones, inputs, cards, chips y navegación fieles al sistema. Al guardar, llama 1 vez a \`canvas_snapshot_prototype("${specimenPrototype.id}")\` y abre las capturas con \`read_file\`${origin === "images" ? " comparando visualmente el Style Guide contra las imágenes de referencia; si notas desviación de tono, radios o atmósfera, ajusta `tokens.css` y el Style Guide antes de cerrar" : " para verificarlo visualmente"}.`
+            `3. Construye el Style Guide vivo en "${specimenPrototype.id}" usando \`canvas_update_prototype("${specimenPrototype.id}", { html })\`, enlazando \`<link rel="stylesheet" href="${system.tokensUrl}" />\` y mostrando swatches reales con sus códigos, escala tipográfica, botones, inputs, cards, chips y navegación fieles al sistema. Luego llama 1 vez a \`canvas_snapshot_prototype("${specimenPrototype.id}")\` y abre las capturas con \`read_file\`${origin === "images" ? " comparando el Style Guide contra las imágenes originales" : ""}.`
           ]
         : []),
-      `${specimenPrototype ? "6" : "5"}. **Gate obligatorio de validación:** llama a \`canvas_validate_design_system("${system.id}")\`. Si \`mustFixBeforeFinish\` es \`true\` (tokens faltantes, contraste WCAG < 4.5:1, \`DESIGN.md\` incompleto, \`status\` != \`ready\` o Style Guide sin enlazar), corrige TODOS los bloqueantes y vuelve a validar hasta obtener \`ok: true\` antes de responder.`
+      `${specimenPrototype ? "4" : "3"}. **Gate obligatorio de validación:** llama a \`canvas_validate_design_system("${system.id}")\`. Si \`mustFixBeforeFinish\` es \`true\`, corrige TODOS los bloqueantes y vuelve a validar hasta obtener \`ok: true\` antes de responder.`
     ];
 
     try {
@@ -1202,10 +936,6 @@ export class AntigravityDispatcher {
     }
   }
 
-  /**
-   * Dispatches an Impeccable skill command (`/audit`, `/critique`, `/polish`, `/variants`, etc.)
-   * strictly gated to a linked conversation.
-   */
   async dispatchImpeccableCommand(input: ImpeccableRunInput): Promise<DispatchResult> {
     let prototype: PrototypeMeta | null = null;
     if (input.prototypeId) {
@@ -1283,10 +1013,6 @@ export class AntigravityDispatcher {
     }
   }
 
-  /**
-   * Dispatches a compact, low-token visual review with pre-captured JPEG slices
-   * + 7-dimension live browser DOM health report + Anti-Slop report.
-   */
   async dispatchVisualReview(
     prototype: PrototypeMeta,
     conversationId: string,
@@ -1392,15 +1118,9 @@ export class AntigravityDispatcher {
           ]
         : []),
       `- impeccableFindings: ${snapshot.impeccableFindingsCount}`,
-      ...(snapshot.antiSlopReport
-        ? [
-            `- antiSlopScore: ${snapshot.antiSlopReport.score}/100 (P0=${snapshot.antiSlopReport.p0Count}, P1=${snapshot.antiSlopReport.p1Count})`,
-            ...snapshot.antiSlopReport.findings.map(
-              (f) =>
-                `  * [${f.severity}/${f.category}] ${f.name}${f.line ? ` (L${f.line})` : ""}: ${f.description}`
-            )
-          ]
-        : [])
+      ...snapshot.impeccableFindings.map(
+        (f) => `  * [${f.antipattern}] ${f.name}${f.line ? ` (L${f.line})` : ""}: ${f.description}`
+      )
     ];
 
     const allCaptures =
@@ -1435,13 +1155,13 @@ export class AntigravityDispatcher {
       `prototypeFile: ${protoFile}`,
       ...captureSection,
       ``,
-      `## Auditoría en Vivo del Navegador + Anti-Slop (0 tokens)`,
+      `## Auditoría en Vivo del Navegador + Impeccable`,
       ...domLines,
       ``,
-      `Inspecciona visualmente TODAS las capturas listadas arriba con \`read_file\` (en paralelo) para ver la página completa de arriba a abajo.`,
+      `Inspecciona visualmente TODAS las capturas listadas arriba con \`read_file\` (en paralelo).`,
       snapshot.mustFixBeforeFinish
-        ? `**OBLIGATORIO (\`mustFixBeforeFinish: true\`):** Corrige TODOS los selectores y hallazgos bloqueantes reportados arriba directamente en \`prototypeFile\`, y luego ejecuta \`canvas_snapshot_prototype("${prototype.id}")\` para confirmar que los defectos bajaron a 0 antes de responder.`
-        : `Si ves fallos reales de diseño, alineación, contraste, corte/overflow o jerarquía, corrígelos directamente en \`prototypeFile\` y responde de forma concisa qué ajustaste. Si todo se ve impecable, confírmalo brevemente.`
+        ? `**OBLIGATORIO (\`mustFixBeforeFinish: true\`):** Corrige TODOS los selectores y hallazgos bloqueantes reportados arriba usando \`canvas_update_prototype("${prototype.id}", { html })\`, y luego ejecuta \`canvas_snapshot_prototype("${prototype.id}")\` para confirmar que los defectos bajaron a 0 antes de responder.`
+        : `Si ves fallos reales de diseño, alineación, contraste, corte/overflow o jerarquía, corrígelos con \`canvas_update_prototype("${prototype.id}", { html })\` y responde de forma concisa qué ajustaste. Si todo se ve impecable, confírmalo brevemente.`
     ].join("\n");
 
     try {
@@ -1460,10 +1180,6 @@ export class AntigravityDispatcher {
     }
   }
 
-  /**
-   * Dispatches the user's answers (or skip decision) from an interactive
-   * Canvas Clarification Modal back to the linked Antigravity conversation.
-   */
   async dispatchClarificationAnswers(
     session: ClarificationSession,
     skipped = false
@@ -1475,12 +1191,6 @@ export class AntigravityDispatcher {
         reason: "Esta sesión de clarificación no tiene conversación vinculada."
       };
     }
-
-    const complexity = classifyTaskComplexity({
-      kind: "clarification-resume",
-      prompt: session.originalPrompt,
-      workflowId: session.workflowId ?? null
-    });
 
     const answerLines = skipped
       ? [
@@ -1499,10 +1209,8 @@ export class AntigravityDispatcher {
       `conversationId: ${conversationId}`,
       `targetKind: ${session.targetKind}`,
       ...(session.targetId ? [`targetId: ${session.targetId}`] : []),
-      ...(session.workflowId ? [`workflowId: ${session.workflowId}`] : []),
       ...(session.designSkillId ? [`designSkillId: ${session.designSkillId}`] : []),
       ...(session.designSystemId ? [`designSystemId: ${session.designSystemId}`] : []),
-      ...formatComplexityHeader(complexity),
       ...(session.originalPrompt
         ? [``, `## Solicitud original`, session.originalPrompt]
         : []),
@@ -1511,7 +1219,7 @@ export class AntigravityDispatcher {
       ...answerLines,
       ``,
       `## Siguiente paso`,
-      `Con este brief completo, ejecuta ahora el diseño (${session.targetKind}) siguiendo el flujo y el Gate obligatorio correspondiente (snapshot + Anti-Slop/Humanizer para frame, \`canvas_validate_design_system\` para Design System o \`canvas_validate_skill\` para skill). No vuelvas a pedir clarificación.`
+      `Con este brief completo, ejecuta ahora el diseño (${session.targetKind}) y pasa el Gate correspondiente (\`canvas_snapshot_prototype\` para frame, \`canvas_validate_design_system\` para Design System o \`canvas_validate_skill\` para skill). No vuelvas a pedir clarificación.`
     ];
 
     try {

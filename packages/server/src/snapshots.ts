@@ -13,7 +13,6 @@ import type {
 import { DomHealthReportSchema, ResponsiveViewportKeySchema } from "@riquex/shared";
 import type { CanvasStore } from "./store.js";
 import { scanPrototypeWithImpeccable } from "./impeccable.js";
-import { runAntiSlopAudit } from "./antiSlop.js";
 
 export interface IncomingResponsiveCapture {
   key: ResponsiveViewportKey;
@@ -200,8 +199,10 @@ export class SnapshotBroker {
         type: "prototype:snapshot-request",
         requestId,
         prototypeId,
-        maxWidth: opts?.maxWidth ?? 1024,
-        quality: opts?.quality ?? 0.78,
+        width: proto.width,
+        height: proto.height,
+        maxWidth: opts?.maxWidth ?? 880,
+        quality: opts?.quality ?? 0.72,
         extraViewports
       });
     });
@@ -253,16 +254,18 @@ export class SnapshotBroker {
       return { ok: false, error: "Solicitud de captura expirada o desconocida." };
     }
 
-    // Ignore empty / hidden 0x0 webview responses without cancelling the pending request
     const rawDom = payload.domHealth as { viewportWidth?: number } | undefined;
     const hasSlices =
       (Array.isArray(payload.slices) && payload.slices.length > 0) ||
       (typeof payload.dataUrl === "string" && payload.dataUrl.startsWith("data:image/"));
+    const hasResponsive =
+      Array.isArray(payload.responsiveCaptures) && payload.responsiveCaptures.length > 0;
     if (
+      (!hasSlices && !rawDom && !hasResponsive) ||
       (typeof payload.width === "number" && payload.width < 20 && !hasSlices) ||
       (rawDom && typeof rawDom.viewportWidth === "number" && rawDom.viewportWidth === 0 && !hasSlices)
     ) {
-      return { ok: false, error: "Webview oculto/0x0 ignorado; esperando panel visible." };
+      return { ok: false, error: "Captura vacía o webview oculto ignorado; esperando panel visible." };
     }
 
     clearTimeout(entry.timer);
@@ -306,7 +309,6 @@ export class SnapshotBroker {
       const capturePath = capturePaths[0] ?? "";
       const captureUrl = captureUrls[0] ?? "";
 
-      // Process virtual multi-resolution captures (Mobile 390px, Laptop 720p, Wide 2K/4K)
       const responsiveReports: ResponsiveViewportAudit[] = [];
       let mobileCapturePaths: string[] = [];
       let mobileCaptureUrls: string[] = [];
@@ -389,17 +391,9 @@ export class SnapshotBroker {
         });
       }
 
-      // Include zero-token Impeccable + Anti-Slop deterministic findings alongside visual snapshot
-      const htmlPath = this.store.prototypeHtmlPath(proto.id);
-      const [scan, rawHtml] = await Promise.all([
-        scanPrototypeWithImpeccable(this.store, proto),
-        fs.readFile(htmlPath, "utf-8").catch(() => "")
-      ]);
-      const antiSlopReport = runAntiSlopAudit(rawHtml, {
-        workflowId: proto.workflowId ?? null,
-        viewport: proto.viewport,
-        hasDesignSystem: Boolean(proto.designSystem)
-      });
+      // Deterministic zero-token Impeccable scan (detect.mjs on App.tsx or index.html, fast-path no trend spawn)
+      const scan = await scanPrototypeWithImpeccable(this.store, proto, { includeTrend: false });
+      const effectiveImpeccableFindings = scan.findings;
 
       const blockingReasons: string[] = [
         ...evaluateDomBlockingReasons(domHealth, {
@@ -407,16 +401,13 @@ export class SnapshotBroker {
         }),
         ...responsiveReports.flatMap((r) => r.blockingReasons)
       ];
-      if (antiSlopReport.p0Count > 0) {
-        blockingReasons.push(`Hallazgos Anti-Slop P0 (${antiSlopReport.p0Count})`);
-      }
-      if (scan.findings.length > 0) {
-        const names = scan.findings
+      if (effectiveImpeccableFindings.length > 0) {
+        const names = effectiveImpeccableFindings
           .slice(0, 4)
           .map((f) => f.antipattern)
           .join(", ");
         blockingReasons.push(
-          `Hallazgos Impeccable Anti-Slop (${scan.findings.length}: ${names})`
+          `Hallazgos Impeccable (${effectiveImpeccableFindings.length}: ${names})`
         );
       }
 
@@ -429,14 +420,14 @@ export class SnapshotBroker {
         );
       const effectiveScore = Math.max(
         0,
-        antiSlopReport.score - scan.findings.length * 10
+        100 - domIssueCount * 8 - effectiveImpeccableFindings.length * 12
       );
 
       const updatedProto = await this.store.updatePrototype(proto.id, {
         lastAudit: {
           score: effectiveScore,
-          p0Count: antiSlopReport.p0Count + scan.findings.length,
-          p1Count: antiSlopReport.p1Count,
+          p0Count: effectiveImpeccableFindings.length,
+          p1Count: 0,
           domIssueCount,
           mustFix: mustFixBeforeFinish,
           stale: false,
@@ -466,14 +457,13 @@ export class SnapshotBroker {
         totalHeight: payload.totalHeight ?? domHealth.scrollHeight,
         domHealth,
         responsiveReports,
-        impeccableFindingsCount: scan.findings.length,
-        impeccableFindings: scan.findings.slice(0, 8).map((f) => ({
+        impeccableFindingsCount: effectiveImpeccableFindings.length,
+        impeccableFindings: effectiveImpeccableFindings.slice(0, 8).map((f) => ({
           antipattern: f.antipattern,
           name: f.name,
           description: f.description,
           line: f.line
         })),
-        antiSlopReport,
         mustFixBeforeFinish,
         blockingReasons,
         capturedAt: new Date().toISOString()

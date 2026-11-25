@@ -30,14 +30,27 @@ function StatusGlyph({ status, color }: { status: AgentCursorState["status"]; co
 }
 
 export function AgentCursorsLayer() {
-  const { agents, zoom } = useCanvasStore(
-    useShallow((s) => ({
-      agents: s.agents,
-      zoom: s.zoom
-    }))
-  );
+  const { agents, prototypes, activeConversationId, scopeToActiveConversation, zoom } =
+    useCanvasStore(
+      useShallow((s) => ({
+        agents: s.agents,
+        prototypes: s.prototypes,
+        activeConversationId: s.activeConversationId,
+        scopeToActiveConversation: s.scopeToActiveConversation,
+        zoom: s.zoom
+      }))
+    );
 
-  if (agents.length === 0) return null;
+  const visibleAgents =
+    scopeToActiveConversation && activeConversationId
+      ? agents.filter((agent) => {
+          if (!agent.prototypeId) return true;
+          const proto = prototypes.find((p) => p.id === agent.prototypeId);
+          return !proto || proto.linkedConversationId === activeConversationId;
+        })
+      : agents;
+
+  if (visibleAgents.length === 0) return null;
 
   // Keep cursor legible when zoomed out to view 3 parallel artboards, pinned to arrow tip
   const invScale = Math.max(0.78, Math.min(1.85, 1 / Math.max(zoom, 0.2)));
@@ -46,7 +59,7 @@ export function AgentCursorsLayer() {
     <ViewportPortal>
       <div className="pointer-events-none absolute left-0 top-0 z-[60]">
         <AnimatePresence>
-          {agents.map((agent) => {
+          {visibleAgents.map((agent) => {
             const tone = agentTone(agent.colorHue);
             return (
               <motion.div
@@ -80,7 +93,7 @@ export function AgentCursorsLayer() {
                     height="22"
                     viewBox="0 0 20 22"
                     fill="none"
-                    className="-ml-[2px] -mt-[2px] drop-shadow-[0_3px_8px_rgba(0,0,0,0.45)]"
+                    className="-ml-[2px] -mt-[2px]"
                     aria-hidden="true"
                   >
                     <path
@@ -98,7 +111,7 @@ export function AgentCursorsLayer() {
                       backgroundColor: tone.pillBg,
                       color: tone.pillInk
                     }}
-                    className="os-squircle ml-3.5 -mt-1 inline-flex max-w-[220px] items-center gap-1.5 rounded-[14px] px-2.5 py-1.5 shadow-[0_10px_28px_rgba(0,0,0,0.45)]"
+                    className="os-squircle ml-3.5 -mt-1 inline-flex max-w-[220px] items-center gap-1.5 rounded-[14px] px-2.5 py-1.5"
                   >
                     <StatusGlyph status={agent.status} color={tone.accent} />
                     <div className="min-w-0 leading-tight">

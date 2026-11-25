@@ -2,6 +2,7 @@ import { motion } from "motion/react";
 import { useReactFlow } from "@xyflow/react";
 import {
   AppWindow,
+  Bookmark,
   CircleHelp,
   Crosshair,
   Hand,
@@ -53,24 +54,34 @@ export function LeftShellRail() {
     mode,
     topDrawerTab,
     helpOpen,
+    settingsOpen,
+    referencesOpen,
+    pinnedReferencesCount,
     prototypes,
     selectedPrototypeIds,
     openCommentsCount,
     setMode,
     setTopDrawerTab,
     setHelpOpen,
+    setSettingsOpen,
+    setReferencesOpen,
     requestFocusPrototype
   } = useCanvasStore(
     useShallow((s) => ({
       mode: s.mode,
       topDrawerTab: s.topDrawerTab,
       helpOpen: s.helpOpen,
+      settingsOpen: s.settingsOpen,
+      referencesOpen: s.referencesOpen,
+      pinnedReferencesCount: s.pinnedReferenceIds.length,
       prototypes: s.prototypes,
       selectedPrototypeIds: s.selectedPrototypeIds,
       openCommentsCount: s.comments.filter((c) => c.status !== "resolved").length,
       setMode: s.setMode,
       setTopDrawerTab: s.setTopDrawerTab,
       setHelpOpen: s.setHelpOpen,
+      setSettingsOpen: s.setSettingsOpen,
+      setReferencesOpen: s.setReferencesOpen,
       requestFocusPrototype: s.requestFocusPrototype
     }))
   );
@@ -140,7 +151,7 @@ export function LeftShellRail() {
           type="button"
           onClick={() => {
             if (activeProto) requestFocusPrototype(activeProto.id);
-            else toggleTab("canvas");
+            else setSettingsOpen(true, "frames");
           }}
           className="group flex flex-col items-center gap-2 rounded-full bg-[var(--cs-surface)]/75 px-1.5 py-2.5 text-[var(--cs-ink-2)] transition-colors hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
         >
@@ -199,6 +210,35 @@ export function LeftShellRail() {
         </Tooltip>
 
         <Tooltip
+          label="Biblioteca de Referencias"
+          description={
+            pinnedReferencesCount > 0
+              ? `${pinnedReferencesCount} fijada${pinnedReferencesCount > 1 ? "s" : ""} para el próximo diseño · Extraer URLs y explorar patrones`
+              : "Explora tus patrones curados o extrae secciones desde una URL"
+          }
+          placement="right"
+        >
+          <motion.button
+            whileTap={{ scale: 0.88 }}
+            transition={M3_SPRING_FAST}
+            type="button"
+            onClick={() => setReferencesOpen(!referencesOpen)}
+            className={`relative flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
+              referencesOpen
+                ? "bg-[var(--cs-primary)] text-[var(--cs-on-primary)]"
+                : "text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+            }`}
+          >
+            <Bookmark className="h-3.5 w-3.5" />
+            {pinnedReferencesCount > 0 && (
+              <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--cs-primary)] px-1 font-mono text-[9px] font-semibold text-[var(--cs-on-primary)]">
+                {pinnedReferencesCount}
+              </span>
+            )}
+          </motion.button>
+        </Tooltip>
+
+        <Tooltip
           label="Ajustes y color"
           description="Frames, color de la interfaz y preferencias"
           placement="right"
@@ -207,9 +247,9 @@ export function LeftShellRail() {
             whileTap={{ scale: 0.88 }}
             transition={M3_SPRING_FAST}
             type="button"
-            onClick={() => toggleTab("canvas")}
+            onClick={() => setSettingsOpen(!settingsOpen)}
             className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
-              topDrawerTab === "canvas"
+              settingsOpen
                 ? "bg-[var(--cs-primary)] text-[var(--cs-on-primary)]"
                 : "text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
             }`}

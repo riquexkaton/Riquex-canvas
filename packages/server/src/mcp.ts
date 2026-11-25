@@ -8,13 +8,21 @@ import {
   ClarificationQuestionSchema,
   ClarificationTargetKindSchema,
   CommentStatusSchema,
-  ConcreteWorkflowIdSchema,
+  DesignSystemModeSchema,
+  DesignSystemPreviewSchema,
+  ReferenceCategorySchema,
+  ReferenceDensitySchema,
+  ReferenceRegisterSchema,
+  ReferenceToneSchema,
   ViewportPresetSchema,
   WsEvent
 } from "@riquex/shared";
 import { CanvasStore } from "./store.js";
+import { buildReactPrototypeHtml, bundleReactAppToIife } from "./reactShell.js";
+import { scanPrototypeWithImpeccable } from "./impeccable.js";
 import { DesignSkillRegistry } from "./skills.js";
 import { DesignSystemRegistry } from "./designSystems.js";
+import { ReferenceLibraryRegistry } from "./references.js";
 import type { SnapshotBroker } from "./snapshots.js";
 import type { AgentPresenceManager } from "./agents.js";
 
@@ -32,6 +40,21 @@ async function resolveSidecarPort(store: CanvasStore): Promise<number> {
   return port || 4173;
 }
 
+async function tryProxySidecar(
+  store: CanvasStore,
+  endpointPath: string,
+  init: RequestInit
+): Promise<{ ok: boolean; status: number; data: unknown } | null> {
+  try {
+    const port = await resolveSidecarPort(store);
+    const res = await fetch(`http://127.0.0.1:${port}${endpointPath}`, init);
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, status: res.status, data };
+  } catch {
+    return null;
+  }
+}
+
 export function createCanvasMcpServer(
   store: CanvasStore,
   broadcast: (event: WsEvent) => void,
@@ -39,16 +62,19 @@ export function createCanvasMcpServer(
   agents?: AgentPresenceManager
 ): McpServer {
   const skills = new DesignSkillRegistry(store);
+  const references = new ReferenceLibraryRegistry();
   const designSystems = new DesignSystemRegistry(store);
+  const isStdioMode = !snapshots;
   const server = new McpServer({
     name: "riquex-canvas-design",
-    version: "0.1.0"
+    version: "0.2.0"
   });
 
   server.registerTool(
     "canvas_list_design_systems",
     {
-      description: "Lista todos los Design Systems creados en el proyecto junto con sus rutas tokens.css y DESIGN.md.",
+      description:
+        "Lista todos los Design Systems creados en el proyecto junto con sus rutas tokens.css y DESIGN.md.",
       inputSchema: z.object({})
     },
     async () => {
@@ -88,10 +114,10 @@ export function createCanvasMcpServer(
   );
 
   server.registerTool(
-    "canvas_create_prototype",
+    "canvas_begin_prototype",
     {
       description:
-        "Crea un nuevo prototipo interactivo HTML/Tailwind en el canvas y lo vincula al conversationId actual para permitir edición instantánea al comentar.",
+        "Crea al instante (0ms) un frame en estado 'generating' con la pantalla de carga animada de Riquex Canvas y enfoca la cámara sobre él. Úsalo en tu primer turno cuando el usuario pida un diseño nuevo desde el chat, y luego rellena ese mismo frame con canvas_update_prototype (nunca crees un segundo frame duplicado).",
       inputSchema: z.object({
         title: z.string().min(1).describe("Título visible en el artboard."),
         id: z
@@ -100,26 +126,26 @@ export function createCanvasMcpServer(
           .optional()
           .describe("Slug opcional en kebab-case."),
         description: z.string().optional(),
-        html: z.string().optional().describe("Código HTML completo del prototipo."),
         viewport: ViewportPresetSchema.default("desktop"),
         linkedConversationId: z
           .string()
           .nullable()
           .optional()
           .describe("ID de la conversación de Antigravity propietaria de este artefacto."),
-        workflowId: ConcreteWorkflowIdSchema.nullable()
-          .optional()
-          .describe("ID del flujo de diseño usado (web-app, mobile-app, landing, editorial, explore-3x)."),
         designSkillId: z
           .string()
           .nullable()
           .optional()
-          .describe("ID de la skill de diseño usada para crear este frame (ej. impeccable, oil-ui, taste-skill)."),
+          .describe("ID de la skill oficial usada (ej. impeccable, frontend-design, emil-design-eng)."),
         designSystemId: z
           .string()
           .nullable()
           .optional()
-          .describe("ID del Design System aplicado a este frame (ej. studio-obsidian).")
+          .describe("ID del Design System aplicado a este frame."),
+        generationLabel: z
+          .string()
+          .optional()
+          .describe("Texto corto del estado de carga (ej. 'Diseñando con Impeccable…').")
       })
     },
     async (args) => {
@@ -129,37 +155,64 @@ export function createCanvasMcpServer(
       const designSystem = args.designSystemId
         ? await designSystems.resolveSystemRef(args.designSystemId)
         : null;
+      const label =
+        args.generationLabel?.trim() ||
+        (designSkill ? `Diseñando con ${designSkill.name}…` : "Generando diseño…");
+      const linkedConversationId =
+        args.linkedConversationId !== undefined
+          ? args.linkedConversationId
+          : process.env.ANTIGRAVITY_CONVERSATION_ID ?? null;
+
+      if (isStdioMode) {
+        const proxied = await tryProxySidecar(store, "/api/prototypes", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id: args.id,
+            title: args.title,
+            description: args.description,
+            viewport: args.viewport,
+            linkedConversationId,
+            designSkill,
+            designSystem,
+            generationStatus: "generating",
+            generationLabel: label
+          })
+        });
+        if (proxied && proxied.ok) {
+          const proto = proxied.data as { id: string };
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(
+                  {
+                    prototype: proxied.data,
+                    htmlFile: store.prototypeHtmlPath(proto.id),
+                    nextStep: `El loader ya está visible en el canvas. Ahora actualiza este mismo frame con canvas_update_prototype("${proto.id}", { tsx, headHtml }) o { html }.`
+                  },
+                  null,
+                  2
+                )
+              }
+            ]
+          };
+        }
+      }
+
       const proto = await store.createPrototype({
-        ...args,
-        workflowId: args.workflowId ?? null,
+        id: args.id,
+        title: args.title,
+        description: args.description,
+        viewport: args.viewport,
+        linkedConversationId,
         designSkill,
         designSystem,
-        linkedConversationId:
-          args.linkedConversationId !== undefined
-            ? args.linkedConversationId
-            : process.env.ANTIGRAVITY_CONVERSATION_ID ?? null
+        generationStatus: "generating",
+        generationLabel: label
       });
       broadcast({ type: "prototype:updated", prototype: proto });
       broadcast({ type: "canvas:focus", prototypeId: proto.id });
-      void agents?.anchorAgentToPrototype("agent-main", proto, {
-        name: "Antigravity",
-        status: args.html?.trim() ? "editing" : "designing",
-        activity: args.html?.trim() ? "Renderizando frame…" : "Creando frame…",
-        relX: 0.42,
-        relY: 0.28
-      });
-      if (!args.html?.trim()) {
-        if (snapshots) {
-          snapshots.setReviewing(proto.id, true, "Elaborando…", 90000);
-        } else {
-          broadcast({
-            type: "prototype:review-state",
-            prototypeId: proto.id,
-            reviewing: true,
-            label: "Elaborando…"
-          });
-        }
-      }
       return {
         content: [
           {
@@ -168,13 +221,442 @@ export function createCanvasMcpServer(
               {
                 prototype: proto,
                 htmlFile: store.prototypeHtmlPath(proto.id),
-                nextRequiredStep: !args.html?.trim()
-                  ? `1. Escribe el HTML completo en htmlFile aplicando la skill/DS y reglas Humanizer. 2. Llama a canvas_snapshot_prototype("${proto.id}") y abre capturePaths con read_file. 3. Si mustFixBeforeFinish es true, corrige y re-verifica.`
-                  : `Llama a canvas_snapshot_prototype("${proto.id}") y abre capturePaths con read_file para pasar el Gate visual y Anti-Slop.`
+                nextStep: `El loader ya está visible en el canvas. Ahora actualiza este mismo frame con canvas_update_prototype("${proto.id}", { tsx, headHtml }) o { html }.`
               },
               null,
               2
             )
+          }
+        ]
+      };
+    }
+  );
+
+  server.registerTool(
+    "canvas_create_prototype",
+    {
+      description:
+        "Crea un nuevo artefacto HTML/TSX interactivo en el canvas y lo vincula al conversationId actual. Si ya existe un frame con pantalla de carga (por canvas_begin_prototype o enviado desde el Canvas), usa canvas_update_prototype en su lugar para evitar duplicados.",
+      inputSchema: z.object({
+        title: z.string().min(1).describe("Título visible en el artboard."),
+        id: z
+          .string()
+          .regex(/^[a-z0-9-]+$/)
+          .optional()
+          .describe("Slug opcional en kebab-case."),
+        description: z.string().optional(),
+        html: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Código HTML completo y autocontenido del artefacto (opcional si pasas 'tsx')."),
+        tsx: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Código React/TSX (export default function App) usando /kit/* (motion/react, @iconify/react, @riquex/kit/ui, @riquex/kit/charts, sonner, vaul, cmdk, gsap, lenis)."),
+        headHtml: z
+          .string()
+          .optional()
+          .describe("Etiquetas opcionales para <head> en modo React/TSX (Google Fonts, <style> con variables OKLCH)."),
+        viewport: ViewportPresetSchema.default("desktop"),
+        linkedConversationId: z
+          .string()
+          .nullable()
+          .optional()
+          .describe("ID de la conversación de Antigravity propietaria de este artefacto."),
+        designSkillId: z
+          .string()
+          .nullable()
+          .optional()
+          .describe("ID de la skill de diseño usada (ej. impeccable, frontend-design, emil-design-eng o una skill propia)."),
+        designSystemId: z
+          .string()
+          .nullable()
+          .optional()
+          .describe("ID del Design System aplicado a este frame.")
+      })
+    },
+    async (args) => {
+      const designSkill = args.designSkillId
+        ? await skills.resolveSkillRef(args.designSkillId)
+        : null;
+      const designSystem = args.designSystemId
+        ? await designSystems.resolveSystemRef(args.designSystemId)
+        : null;
+      let resolvedHtml = args.html || "";
+      if (args.tsx && !resolvedHtml) {
+        resolvedHtml = buildReactPrototypeHtml({ title: args.title, headHtml: args.headHtml });
+      }
+      if (!resolvedHtml) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: "Debes proporcionar 'html' o 'tsx'." }]
+        };
+      }
+      const proto = await store.createPrototype({
+        ...args,
+        html: resolvedHtml,
+        designSkill,
+        designSystem,
+        generationStatus: "ready",
+        linkedConversationId:
+          args.linkedConversationId !== undefined
+            ? args.linkedConversationId
+            : process.env.ANTIGRAVITY_CONVERSATION_ID ?? null
+      });
+      if (args.tsx) {
+        const pDir = store.prototypeDir(proto.id);
+        await fs.writeFile(path.join(pDir, "App.tsx"), args.tsx, "utf-8");
+        if (!args.html) {
+          const bundleJs = await bundleReactAppToIife(pDir, "App.tsx", store.workspaceDir);
+          await fs.writeFile(path.join(pDir, "bundle.js"), bundleJs, "utf-8");
+          const bundledHtml = buildReactPrototypeHtml({
+            title: args.title,
+            headHtml: args.headHtml
+          });
+          await store.updatePrototypeHtml(proto.id, bundledHtml, { generationStatus: "ready" });
+        }
+      }
+      const staticScan = await scanPrototypeWithImpeccable(store, proto, { includeTrend: false });
+      broadcast({ type: "prototype:updated", prototype: proto });
+      broadcast({ type: "canvas:focus", prototypeId: proto.id });
+      void agents?.anchorAgentToPrototype("agent-main", proto, {
+        name: "Antigravity",
+        status: "editing",
+        activity: "Renderizando frame…",
+        relX: 0.42,
+        relY: 0.28
+      });
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              {
+                prototype: proto,
+                htmlFile: store.prototypeHtmlPath(proto.id),
+                staticImpeccableFindingsCount: staticScan.findings.length,
+                staticImpeccableFindings: staticScan.findings.slice(0, 8),
+                nextRequiredStep: `Llama a canvas_snapshot_prototype("${proto.id}") y abre capturePaths + mobileCapturePaths con read_file en paralelo para verificar visualmente Desktop y Mobile.`
+              },
+              null,
+              2
+            )
+          }
+        ]
+      };
+    }
+  );
+
+  server.registerTool(
+    "canvas_update_prototype",
+    {
+      description:
+        "Actualiza in-place el HTML completo y/o metadatos de un prototipo existente en el canvas sin crear frames duplicados. Úsalo siempre para iterar, corregir hallazgos visuales o responder comentarios sobre un frame ya creado.",
+      inputSchema: z.object({
+        prototypeId: z.string().min(1).describe("ID del prototipo existente a actualizar."),
+        html: z.string().min(1).optional().describe("Código HTML completo actualizado del artefacto (opcional si pasas 'tsx')."),
+        tsx: z.string().min(1).optional().describe("Código React/TSX actualizado (App.tsx) para prototipos React."),
+        headHtml: z.string().optional().describe("Etiquetas opcionales para <head> en modo React/TSX."),
+        title: z.string().min(1).optional(),
+        description: z.string().optional(),
+        viewport: ViewportPresetSchema.optional(),
+        designSkillId: z.string().nullable().optional(),
+        designSystemId: z.string().nullable().optional()
+      })
+    },
+    async (args) => {
+      if (isStdioMode) {
+        const proxied = await tryProxySidecar(
+          store,
+          `/api/prototypes/${encodeURIComponent(args.prototypeId)}/html`,
+          {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(args)
+          }
+        );
+        if (proxied) {
+          if (!proxied.ok) {
+            return {
+              isError: true,
+              content: [{ type: "text", text: JSON.stringify(proxied.data) }]
+            };
+          }
+          return {
+            content: [{ type: "text", text: JSON.stringify(proxied.data, null, 2) }]
+          };
+        }
+      }
+
+      const patch: Parameters<CanvasStore["updatePrototypeHtml"]>[2] = {};
+      if (args.title !== undefined) patch.title = args.title;
+      if (args.description !== undefined) patch.description = args.description;
+      if (args.viewport !== undefined) patch.viewport = args.viewport;
+      if (args.designSkillId !== undefined) {
+        patch.designSkill = args.designSkillId
+          ? await skills.resolveSkillRef(args.designSkillId)
+          : null;
+      }
+      if (args.designSystemId !== undefined) {
+        patch.designSystem = args.designSystemId
+          ? await designSystems.resolveSystemRef(args.designSystemId)
+          : null;
+      }
+
+      let nextHtml = args.html;
+      if (args.tsx) {
+        const pDir = store.prototypeDir(args.prototypeId);
+        await fs.writeFile(path.join(pDir, "App.tsx"), args.tsx, "utf-8");
+        if (!nextHtml) {
+          const existing = await store.getPrototype(args.prototypeId);
+          const bundleJs = await bundleReactAppToIife(pDir, "App.tsx", store.workspaceDir);
+          await fs.writeFile(path.join(pDir, "bundle.js"), bundleJs, "utf-8");
+          nextHtml = buildReactPrototypeHtml({
+            title: args.title || existing?.title || args.prototypeId,
+            headHtml: args.headHtml
+          });
+        }
+      }
+      if (!nextHtml) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: "Debes proporcionar 'html' o 'tsx'." }]
+        };
+      }
+
+      const updated = await store.updatePrototypeHtml(args.prototypeId, nextHtml, {
+        ...patch,
+        generationStatus: "ready",
+        generationLabel: undefined
+      });
+      if (!updated) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: `Prototipo no encontrado: ${args.prototypeId}` }]
+        };
+      }
+      snapshots?.setReviewing(updated.id, false);
+      const staticScan = await scanPrototypeWithImpeccable(store, updated, { includeTrend: false });
+      broadcast({ type: "prototype:updated", prototype: updated });
+      broadcast({
+        type: "prototype:reload",
+        prototypeId: updated.id,
+        changedFile: "index.html",
+        timestamp: Date.now()
+      });
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              {
+                ok: true,
+                prototype: updated,
+                htmlFile: store.prototypeHtmlPath(updated.id),
+                staticImpeccableFindingsCount: staticScan.findings.length,
+                staticImpeccableFindings: staticScan.findings.slice(0, 8)
+              },
+              null,
+              2
+            )
+          }
+        ]
+      };
+    }
+  );
+
+  server.registerTool(
+    "canvas_delete_prototype",
+    {
+      description:
+        "Elimina un prototipo del canvas y limpia sus archivos y comentarios asociados.",
+      inputSchema: z.object({
+        prototypeId: z.string().min(1).describe("ID del prototipo a eliminar.")
+      })
+    },
+    async ({ prototypeId }) => {
+      if (isStdioMode) {
+        const proxied = await tryProxySidecar(
+          store,
+          `/api/prototypes/${encodeURIComponent(prototypeId)}`,
+          { method: "DELETE" }
+        );
+        if (proxied) {
+          if (!proxied.ok) {
+            return {
+              isError: true,
+              content: [{ type: "text", text: JSON.stringify(proxied.data) }]
+            };
+          }
+          return {
+            content: [{ type: "text", text: JSON.stringify({ ok: true, prototypeId }) }]
+          };
+        }
+      }
+
+      const ok = await store.deletePrototype(prototypeId);
+      if (!ok) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: `Prototipo no encontrado: ${prototypeId}` }]
+        };
+      }
+      broadcast({ type: "prototype:deleted", prototypeId });
+      return {
+        content: [{ type: "text", text: JSON.stringify({ ok: true, prototypeId }) }]
+      };
+    }
+  );
+
+  server.registerTool(
+    "canvas_save_prototype_asset",
+    {
+      description:
+        "Copia o guarda una imagen/asset (por ejemplo, una foto generada con image-generator) dentro de prototypes/<prototypeId>/assets/<fileName> y devuelve la ruta relativa './assets/<fileName>' lista para usar en el HTML del prototipo.",
+      inputSchema: z.object({
+        prototypeId: z.string().min(1).describe("ID del prototipo destino."),
+        fileName: z
+          .string()
+          .min(1)
+          .describe("Nombre del archivo de salida (ej. 'hero-studio.jpg')."),
+        sourcePath: z
+          .string()
+          .optional()
+          .describe("Ruta absoluta local del archivo a copiar (ej. salida de image-generator)."),
+        base64Data: z
+          .string()
+          .optional()
+          .describe("Alternativa a sourcePath: contenido binario en base64 (con o sin prefijo data:).")
+      })
+    },
+    async ({ prototypeId, fileName, sourcePath, base64Data }) => {
+      if (!sourcePath && !base64Data) {
+        return {
+          isError: true,
+          content: [
+            { type: "text", text: "Debes proporcionar 'sourcePath' o 'base64Data'." }
+          ]
+        };
+      }
+
+      if (isStdioMode) {
+        const proxied = await tryProxySidecar(
+          store,
+          `/api/prototypes/${encodeURIComponent(prototypeId)}/assets`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ fileName, sourcePath, base64Data })
+          }
+        );
+        if (proxied) {
+          if (!proxied.ok) {
+            return {
+              isError: true,
+              content: [{ type: "text", text: JSON.stringify(proxied.data) }]
+            };
+          }
+          return {
+            content: [{ type: "text", text: JSON.stringify(proxied.data, null, 2) }]
+          };
+        }
+      }
+
+      try {
+        const buf = sourcePath
+          ? await fs.readFile(sourcePath)
+          : Buffer.from(
+              (base64Data || "").replace(/^data:[^;]+;base64,/, ""),
+              "base64"
+            );
+        const saved = await store.savePrototypeAsset(prototypeId, fileName, buf);
+        if (!saved) {
+          return {
+            isError: true,
+            content: [{ type: "text", text: `Prototipo no encontrado: ${prototypeId}` }]
+          };
+        }
+        return {
+          content: [{ type: "text", text: JSON.stringify({ ok: true, ...saved }, null, 2) }]
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: err instanceof Error ? err.message : String(err)
+            }
+          ]
+        };
+      }
+    }
+  );
+
+  server.registerTool(
+    "canvas_update_design_system",
+    {
+      description:
+        "Actualiza tokens.css, DESIGN.md y/o metadatos de un Design System existente (sincronizando automáticamente los swatches de preview desde --ds-*) y devuelve el reporte de validación WCAG/semántica.",
+      inputSchema: z.object({
+        designSystemId: z.string().min(1).describe("ID del Design System a actualizar."),
+        name: z.string().min(1).optional(),
+        description: z.string().optional(),
+        mode: DesignSystemModeSchema.optional(),
+        tokensCss: z.string().optional().describe("Contenido completo de tokens.css."),
+        designMd: z.string().optional().describe("Contenido completo de DESIGN.md."),
+        preview: DesignSystemPreviewSchema.partial().optional(),
+        status: z.enum(["ready", "generating"]).optional()
+      })
+    },
+    async (args) => {
+      if (isStdioMode) {
+        const proxied = await tryProxySidecar(
+          store,
+          `/api/design-systems/${encodeURIComponent(args.designSystemId)}/files`,
+          {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(args)
+          }
+        );
+        if (proxied) {
+          if (!proxied.ok) {
+            return {
+              isError: true,
+              content: [{ type: "text", text: JSON.stringify(proxied.data) }]
+            };
+          }
+          return {
+            content: [{ type: "text", text: JSON.stringify(proxied.data, null, 2) }]
+          };
+        }
+      }
+
+      const updated = await designSystems.saveSystemFiles(args.designSystemId, {
+        name: args.name,
+        description: args.description,
+        mode: args.mode,
+        tokensCss: args.tokensCss,
+        designMd: args.designMd,
+        preview: args.preview,
+        status: args.status
+      });
+      if (!updated) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: `Design System no encontrado: ${args.designSystemId}` }]
+        };
+      }
+      const validation = await designSystems.validateSystem(args.designSystemId);
+      broadcast({ type: "design-systems:updated", timestamp: Date.now() });
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({ ok: true, system: updated, validation }, null, 2)
           }
         ]
       };
@@ -340,7 +822,7 @@ export function createCanvasMcpServer(
     "canvas_snapshot_prototype",
     {
       description:
-        "Captura bandas JPEG de página completa del prototipo renderizado en vivo + auditoría DOM Multi-Resolución automática (Desktop artboard + Mobile 390×844 con captura visual + Laptop 720p 1280×720 + Wide 2K/4K 2560×1440 con captura on-issue) + escáner Anti-Slop y Impeccable detect.mjs + candado mustFixBeforeFinish. Abre capturePaths, mobileCapturePaths (y compactCapturePaths/wideCapturePaths si existen) con read_file en paralelo; si mustFixBeforeFinish es true, corrige TODOS los selectores reportados en todos los viewports y confirma con un re-snapshot.",
+        "Captura bandas JPEG de página completa del prototipo renderizado en vivo + auditoría DOM Multi-Resolución automática (Desktop + Mobile 390×844 + Laptop 720p + Wide 2K/4K) + escáner Impeccable detect.mjs + candado mustFixBeforeFinish. Abre capturePaths y mobileCapturePaths con read_file en paralelo; si mustFixBeforeFinish es true, corrige TODOS los selectores reportados con canvas_update_prototype y confirma con un re-snapshot.",
       inputSchema: z.object({
         prototypeId: z.string().min(1).describe("ID del prototipo a inspeccionar visualmente."),
         maxWidth: z
@@ -348,7 +830,7 @@ export function createCanvasMcpServer(
           .min(480)
           .max(1440)
           .optional()
-          .describe("Ancho máximo de la captura JPEG (por defecto 1024px para ahorrar tokens)."),
+          .describe("Ancho máximo de la captura JPEG (por defecto 1024px)."),
         quality: z
           .number()
           .min(0.4)
@@ -358,7 +840,7 @@ export function createCanvasMcpServer(
         checkResponsive: z
           .boolean()
           .optional()
-          .describe("Auditar automáticamente Mobile 390×844 + 720p 1280×720 + Wide 2K/4K 2560×1440 en paralelo (por defecto true en frames desktop/tablet).")
+          .describe("Auditar automáticamente Mobile 390×844 + 720p + Wide 2K/4K en paralelo (por defecto true en frames desktop/tablet).")
       })
     },
     async ({ prototypeId, maxWidth, quality, checkResponsive }) => {
@@ -375,7 +857,8 @@ export function createCanvasMcpServer(
             checkResponsive
           });
           if (!result.mustFixBeforeFinish) {
-            void agents?.markPrototypeDone(prototypeId, `Verificado ${result.antiSlopReport?.score ?? 100}/100 ✓`);
+            const score = Math.max(0, 100 - result.impeccableFindingsCount * 12);
+            void agents?.markPrototypeDone(prototypeId, `Verificado ${score}/100 ✓`);
           } else {
             void agents?.touchPrototypeActivity(
               prototypeId,
@@ -394,20 +877,8 @@ export function createCanvasMcpServer(
         }
       }
 
-      // Stdio MCP fallback: proxy snapshot request to the live sidecar HTTP server via .canvas/runtime.json
       try {
-        let port = Number(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || process.env.PORT || 0);
-        if (!port) {
-          try {
-            const raw = await fs.readFile(path.join(store.canvasDir, "runtime.json"), "utf-8");
-            const parsed = JSON.parse(raw);
-            if (typeof parsed?.port === "number") port = parsed.port;
-          } catch {
-            // ignore missing runtime.json
-          }
-        }
-        if (!port) port = 4173;
-
+        const port = await resolveSidecarPort(store);
         const res = await fetch(
           `http://127.0.0.1:${port}/api/prototypes/${encodeURIComponent(prototypeId)}/snapshot`,
           {
@@ -444,9 +915,9 @@ export function createCanvasMcpServer(
     "canvas_ask_clarification",
     {
       description:
-        "Muestra un cuestionario interactivo limpio directamente dentro del panel de Riquex Canvas cuando el brief del usuario es demasiado vago o faltan 2+ decisiones estructurales de diseño (para un frame, Design System o skill). No bloquea: al enviarlo, detén tu turno y espera a que el usuario responda en la extensión (recibirás automáticamente [Riquex Canvas Design — Respuestas de Clarificación]).",
+        "Muestra un cuestionario interactivo limpio directamente dentro del panel de Riquex Canvas cuando el brief del usuario carece por completo de dominio/propósito o el usuario pide definir requisitos antes de diseñar. No bloquea: al enviarlo, detén tu turno y espera las respuestas.",
       inputSchema: z.object({
-        title: z.string().min(1).describe("Título corto del cuestionario (ej. 'Afinemos el brief antes de diseñar')."),
+        title: z.string().min(1).describe("Título corto del cuestionario."),
         context: z
           .string()
           .optional()
@@ -458,14 +929,13 @@ export function createCanvasMcpServer(
           .string()
           .optional()
           .describe("Resumen del brief original del usuario para reanudar con contexto completo."),
-        workflowId: ConcreteWorkflowIdSchema.nullable().optional(),
         designSkillId: z.string().nullable().optional(),
         designSystemId: z.string().nullable().optional(),
         questions: z
           .array(ClarificationQuestionSchema)
           .min(1)
           .max(5)
-          .describe("Entre 1 y 5 preguntas concretas (preferiblemente 2-4 de opción múltiple rápida).")
+          .describe("Entre 1 y 5 preguntas concretas.")
       })
     },
     async (args) => {
@@ -532,7 +1002,7 @@ export function createCanvasMcpServer(
     "canvas_validate_skill",
     {
       description:
-        "Ejecuta el Gate determinista de calidad sobre una Skill propia (.canvas/skills/<id>/SKILL.md): frontmatter YAML válido, status: ready, profundidad y secciones, reglas medibles concretas, cobertura de 5 dimensiones incluyendo prohibiciones/anti-patrones y cero placeholders. Si mustFixBeforeFinish es true, corrige todos los bloqueantes y vuelve a validar.",
+        "Ejecuta el Gate determinista de calidad sobre una Skill propia (.canvas/skills/<id>/SKILL.md): frontmatter YAML válido, status: ready, profundidad y secciones, reglas medibles concretas, cobertura de 5 dimensiones incluyendo prohibiciones/anti-patrones y cero placeholders.",
       inputSchema: z.object({
         skillId: z.string().min(1).describe("ID de la skill propia a validar.")
       })
@@ -563,49 +1033,15 @@ export function createCanvasMcpServer(
       description:
         "Reporta o actualiza la posición y actividad en vivo del cursor de un agente (o subagente paralelo) sobre el canvas de Riquex Canvas. Usa status='done' al terminar tu frame para despedir suavemente el cursor.",
       inputSchema: z.object({
-        agentId: z
-          .string()
-          .min(1)
-          .describe("Identificador único del agente (ej. 'agent-main', 'agent-1-landing', 'agent-2-dashboard')."),
-        name: z
-          .string()
-          .min(1)
-          .optional()
-          .describe("Nombre corto visible en el cursor (ej. 'Antigravity', 'Agente 1', 'Agente Editorial')."),
-        role: z
-          .string()
-          .optional()
-          .describe("Rol breve del agente (ej. 'Landing Hero', 'Dashboard SaaS')."),
-        status: AgentCursorStatusSchema.default("designing").describe(
-          "Estado actual: thinking | designing | editing | verifying | done | idle."
-        ),
-        activity: z
-          .string()
-          .optional()
-          .describe("Micro-estado visible junto al cursor (ej. 'Diseñando hero…', 'Auditando Mobile…')."),
-        prototypeId: z
-          .string()
-          .nullable()
-          .optional()
-          .describe("ID del frame sobre el que trabaja el agente (calcula x/y automáticamente)."),
-        relX: z
-          .number()
-          .min(0)
-          .max(1)
-          .optional()
-          .describe("Posición horizontal normalizada dentro del frame (0.0 a 1.0)."),
-        relY: z
-          .number()
-          .min(0)
-          .max(1)
-          .optional()
-          .describe("Posición vertical normalizada dentro del frame (0.0 a 1.0)."),
-        colorHue: z
-          .number()
-          .min(0)
-          .max(360)
-          .optional()
-          .describe("Tono OKLCH opcional (0–360) para distinguir visualmente a este agente.")
+        agentId: z.string().min(1),
+        name: z.string().min(1).optional(),
+        role: z.string().optional(),
+        status: AgentCursorStatusSchema.default("designing"),
+        activity: z.string().optional(),
+        prototypeId: z.string().nullable().optional(),
+        relX: z.number().min(0).max(1).optional(),
+        relY: z.number().min(0).max(1).optional(),
+        colorHue: z.number().min(0).max(360).optional()
       })
     },
     async (args) => {
@@ -616,7 +1052,6 @@ export function createCanvasMcpServer(
         };
       }
 
-      // Stdio MCP fallback: proxy presence update to the live sidecar HTTP server
       try {
         const port = await resolveSidecarPort(store);
         const res = await fetch(`http://127.0.0.1:${port}/api/agents/presence`, {
@@ -641,6 +1076,162 @@ export function createCanvasMcpServer(
           ]
         };
       }
+    }
+  );
+
+  // ── Curated Design Reference Library (URL -> Global Pattern Vault) ──
+
+  server.registerTool(
+    "canvas_extract_url_sections",
+    {
+      description:
+        "Abre una URL en Playwright (Chrome/Edge headless), segmenta automáticamente la página en secciones semánticas, recorta screenshots JPG por sección y extrae métricas reales del DOM. Devuelve un extractionId y las secciones candidatas para curar y guardar con canvas_save_reference.",
+      inputSchema: z.object({
+        url: z.string().url().describe("URL pública http(s) de la página de referencia a analizar."),
+        includeMobile: z.boolean().default(false),
+        maxSections: z.number().int().min(1).max(20).default(12),
+        waitMs: z.number().int().min(0).max(10000).default(1200)
+      })
+    },
+    async (args) => {
+      try {
+        const result = await references.extractFromUrl(args);
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  ok: true,
+                  libraryRootDir: references.rootDir.replace(/\\/g, "/"),
+                  ...result
+                },
+                null,
+                2
+              )
+            }
+          ]
+        };
+      } catch (err) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                ok: false,
+                error: err instanceof Error ? err.message : String(err)
+              })
+            }
+          ],
+          isError: true
+        };
+      }
+    }
+  );
+
+  server.registerTool(
+    "canvas_save_reference",
+    {
+      description:
+        "Guarda una sección aprobada de una extracción previa (extractionId + sectionId) en la biblioteca global curada (~/.riquex-canvas/references/) con su recorte visual, métricas computadas, anatomía estructural y notas (whyItWorks / avoidCopying).",
+      inputSchema: z.object({
+        extractionId: z.string().min(1),
+        sectionId: z.string().min(1),
+        title: z.string().min(1),
+        category: ReferenceCategorySchema,
+        register: ReferenceRegisterSchema.default("brand"),
+        tone: ReferenceToneSchema.optional(),
+        density: ReferenceDensitySchema.default("balanced"),
+        industries: z.array(z.string()).default([]),
+        tags: z.array(z.string()).default([]),
+        layoutAnatomy: z.string().min(10),
+        whyItWorks: z.array(z.string().min(3)).min(1).max(6),
+        avoidCopying: z.array(z.string().min(3)).default([]),
+        userNotes: z.string().default(""),
+        skeletonHtml: z.string().optional()
+      })
+    },
+    async (args) => {
+      try {
+        const entry = await references.saveFromExtraction(args);
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({ ok: true, reference: entry }, null, 2)
+            }
+          ]
+        };
+      } catch (err) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                ok: false,
+                error: err instanceof Error ? err.message : String(err)
+              })
+            }
+          ],
+          isError: true
+        };
+      }
+    }
+  );
+
+  server.registerTool(
+    "canvas_search_references",
+    {
+      description:
+        "Busca o lista patrones en la biblioteca global curada de referencias (~/.riquex-canvas/references/) filtrando por categoría, registro, tono, industria, tag o texto libre.",
+      inputSchema: z.object({
+        query: z.string().optional(),
+        category: ReferenceCategorySchema.optional(),
+        register: ReferenceRegisterSchema.optional(),
+        tone: ReferenceToneSchema.optional(),
+        industry: z.string().optional(),
+        tag: z.string().optional(),
+        limit: z.number().int().min(1).max(20).default(8)
+      })
+    },
+    async (args) => {
+      const [all, matches] = await Promise.all([
+        references.listReferences(),
+        references.searchReferences(args)
+      ]);
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              {
+                libraryRootDir: references.rootDir.replace(/\\/g, "/"),
+                totalReferences: all.length,
+                returned: matches.length,
+                references: matches
+              },
+              null,
+              2
+            )
+          }
+        ]
+      };
+    }
+  );
+
+  server.registerTool(
+    "canvas_delete_reference",
+    {
+      description: "Elimina una referencia curada de la biblioteca global por su ID.",
+      inputSchema: z.object({
+        id: z.string().min(1)
+      })
+    },
+    async (args) => {
+      const ok = await references.deleteReference(args.id);
+      return {
+        content: [{ type: "text", text: JSON.stringify({ ok, id: args.id }) }]
+      };
     }
   );
 

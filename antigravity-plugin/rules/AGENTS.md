@@ -1,84 +1,93 @@
 # Riquex Canvas Design — Reglas de Trabajo
 
-## Enrutamiento Automático de Costo/Modelo (`executionTier`) y Clarificación (`canvas_ask_clarification`)
+## Core de Diseño 100% Oficial (Sin Skills Inventadas)
 
-- **Clasificación automática (`executionTier`):** el servidor clasifica cada solicitud con 0 tokens en `light`, `standard` o `heavy`:
-  - **`executionTier: light`** (ediciones puntuales de texto, color, padding o un componente): aplica **Zero-Bloat** (NO releas `SKILL.md` completo ni ejecutes Fase 0). Si `skipSnapshot: true`, NO llames a `canvas_snapshot_prototype`. Si la conversación principal está en un modelo fuerte (Gemini 4 Neon), puedes delegar la edición puntual a `invoke_subagent(TypeName: "self", Model: "flash")` (o `"flash_lite"` para cambios triviales — Gemini 4 Hydrogen) para minimizar consumo de tokens.
-  - **`executionTier: standard`** (1 frame nuevo, rediseño, Skill o Design System): ejecuta en el modelo activo (`inherit`) respetando el **Contrato Activo de la Skill**, los **Tokens Activos del Design System**, las reglas **Humanizer** y el Gate obligatorio.
-  - **`executionTier: heavy`** (`editorial`/Awwwards, `explore-3x`, Design System desde imágenes, `/audit`, `/critique`): si estás en un modelo liviano, escala la generación delegando a `invoke_subagent(TypeName: "self", Model: "pro")` (Gemini 4 Neon).
-- **Clarificación interactiva (`canvas_ask_clarification`):** si el usuario pide crear un **frame**, **Design System** o **skill** con un brief demasiado vago al que le faltan **2 o más decisiones estructurales** (dominio/marca, audiencia/tono, modo claro/oscuro o secciones clave), llama a `canvas_ask_clarification` con **2–4 preguntas cortas** (preferiblemente de opción múltiple) y detén tu turno esperando sus respuestas en el canvas. **Nunca** preguntes si el brief ya es claro, incluye imágenes de referencia o tiene un Design System activo con objetivo definido.
-- Cuando recibas `[Riquex Canvas Design — Respuestas de Clarificación]`, usa las respuestas (o decide con criterio si eligió *Decide tú*) y ejecuta el diseño de inmediato sin volver a preguntar.
-- **Copy humano obligatorio (Humanizer):** en todo texto visible de frames, Style Guides y documentación, aplica las reglas de `blader/humanizer`: lenguaje directo del dominio, cero buzzwords de IA (*"revoluciona"*, *"impulsado por IA"*, *"lleva tu X al siguiente nivel"*, *"todo en uno"*, *"solución integral"*, *"delve"*, *"seamless"*, *"game-changer"*), cero paralelismos negativos (*"No es solo X, es Y"*) y cero abuso de rayas largas (`—`) o emojis decorativos en títulos.
-- **Diseño fluido multi-resolución obligatorio (Mobile 390px → Laptop 720p → 1080p → 2K QHD → 4K UHD):** todo frame desktop/responsive debe incluir adaptación móvil real (`@media (max-width: 768px)` o breakpoints `sm:/md:/lg:` con reflow en Flex/Grid, cero solapamientos y targets táctiles `>= 44px`) y escalado proporcional fluido hasta 4K (`clamp()`/`rem` fluido con `min(vw, vh)` y `min-height: 100svh` en heroes full-bleed; contenedores equilibrados y prosa `<= 65ch` en web apps/landings).
-- **Orquestación Multi-Agente y Cursores en Vivo (`useMultiAgent: true` + `canvas_agent_presence`):** cuando una solicitud implique **2 o más frames simultáneos** (`explore-3x`, `Comparativa Multi-Skill`, `/variants` o prompts multi-pantalla con `useMultiAgent: true`), actúa como Coordinador y lanza en paralelo 1 subagente por frame con `invoke_subagent(TypeName: "self", Role: ..., Prompt: ...)` pasando a cada uno su `agentId`, `name`, `role`, `colorHue`, `prototypeId` y `prototypeFile`. Cada subagente (y también el agente principal en tareas individuales) debe llamar a `canvas_agent_presence` al iniciar (`status: "designing"`), al verificar (`status: "verifying"`) y al terminar (`status: "done"`) para mostrar su cursor multiplayer en tiempo real sobre el canvas.
+- **Uso selectivo (Progressive Disclosure):** carga las skills de diseño **ÚNICAMENTE** cuando el usuario pida diseñar, rediseñar, auditar, criticar o pulir una interfaz/pantalla en el canvas. **Nunca** las cargues en tareas puramente de backend, scripts o preguntas sin UI.
+- **Arquitectura de Skills Oficiales (`bundled-skills/` sincronizadas desde GitHub upstream):**
+  - **Base ligera (siempre en UI):** `impeccable` (`pbakaus/impeccable`) + guardarraíles ligeros `baseline-ui` (`ibelick/ui-skills`) y `web-design-guidelines` (`vercel-labs/agent-skills`). Si el dispatcher ya inyectó su contenido en el prompt del Canvas, **NO** repitas `read_file` sobre esos mismos archivos.
+  - **Alternativas seleccionables / comparativas:** `frontend-design` (`anthropics/skills`) y `emil-design-eng` (`emilkowalski/skills`).
+  - **Activación condicional (solo cuando el diseño lo necesita):**
+    - Animaciones web / micro-interacciones: lee `animate` (+ `RECIPES.md`) de `emilkowalski/skills` (y `emil-design-eng` para detalle táctil).
+    - Secuencias multi-elemento o drawers/swipes: lee `choreograph` y/o `gestures` de `emilkowalski/skills`.
+    - Viewport móvil o fixes responsive `390px`: lee `mobile-native` de `emilkowalski/skills`.
+- **Runtime React / TSX de Riquex Canvas (`@riquex/kit`):**
+  - Al llamar a `canvas_create_prototype` o `canvas_update_prototype`, usa preferentemente **`tsx`** (`export default function App() { ... }`) + **`headHtml`** (Google Fonts y variables OKLCH) — o **`html`** autocontenido si la tarea es puramente HTML/CSS.
+  - Imports disponibles localmente (compilados al vuelo con esbuild, Tailwind v4 servido localmente desde `/kit/tailwind-browser.js`):
+    - `import React, { useState, useMemo, useEffect } from "react";`
+    - `import { Icon } from "@iconify/react";` *(usa 1 familia consistente: `ph:*` o `solar:*`, y `simple-icons:*` para marcas)*
+    - `import { cn, Button, MorphingTabs, SpotlightCard, TextReveal, Toaster, toast, VaulDrawer, Command, RadixDialog, RadixTabs } from "@riquex/kit/ui";`
+    - `import { motion, AnimatePresence, useReducedMotion } from "motion/react";`
+    - `import gsap from "gsap";`, `import { ScrollTrigger } from "gsap/ScrollTrigger";`, `import Lenis from "lenis";`
+    - `import { useAutoAnimate } from "@formkit/auto-animate/react";`
+    - `import { ResponsiveContainer, AreaChart, Area, BarChart, Bar, XAxis, YAxis, Tooltip, EChartBox } from "@riquex/kit/charts";`
+- **Ciclo de Vida Rápido con Pantalla de Carga (`0ms`) y Cero Duplicados:**
+  - **1 solicitud de diseño = 1 único frame.** Nunca crees frames duplicados.
+  - Si recibes un `prototypeId` ya pre-creado por el Canvas (con el loader activo en pantalla), escribe directamente el diseño completo en ese mismo frame usando `canvas_update_prototype`.
+  - Si diseñas un frame nuevo directamente desde el chat (sin `prototypeId` previo): en tu **primer turno en paralelo** (mientras lees las skills oficiales aplicables), llama a `canvas_begin_prototype(title, viewport, linkedConversationId, designSkillId)` para mostrar al instante la pantalla de carga en el canvas, y luego actualiza ese mismo frame con `canvas_update_prototype` pasando el `tsx`/`html` completo.
+  - Si generas imágenes con `image-generator`, guárdalas dentro del prototipo con `canvas_save_prototype_asset` (devuelve `./assets/<archivo>`).
+  - Si necesitas eliminar un frame sobrante, usa `canvas_delete_prototype`.
+- **Clarificación interactiva (`canvas_ask_clarification`):** úsala únicamente si la solicitud carece por completo de dominio/propósito (ej. *"hazme un diseño bonito"*) o si el usuario pide definir requisitos antes de diseñar. Al recibir `[Riquex Canvas Design — Respuestas de Clarificación]`, ejecuta el diseño de inmediato sin volver a preguntar.
+- **Diseño responsive fluido y contraste WCAG:** todo frame desktop/responsive debe adaptarse limpiamente a móvil (`390px`, targets táctiles `>= 44px`, cero solapamientos u overflow horizontal) y escalar bien en `720p`, `1080p` y `2K/4K`, manteniendo contraste WCAG AA (`>= 4.5:1`).
 
-Cuando recibas un mensaje iniciado con `[Riquex Canvas Design — Comentario de Diseño]`:
+## Comentarios de Diseño (`[Riquex Canvas Design — Comentario de Diseño]`)
 
-1. Llama inmediatamente a la herramienta MCP `canvas_update_comment` con el `commentId` recibido y `status: "in_progress"`.
-2. Lee el archivo del prototipo indicado en `prototypeFile` y, si existe `capturePath`, inspecciona la captura PNG con `read_file` para contexto visual exacto.
-3. Localiza el elemento exacto usando el selector CSS de `@medv/finder`, los ancestros y el fragmento `outerHTML`.
-4. Aplica los cambios solicitados directamente sobre el archivo del prototipo respetando `design-system/tokens.css`, el Design System asignado al frame (`designSystemTokensFile` / `designSystemDocFile`, si vienen indicados) y la skill asignada (`designSkillFile`, si viene indicada). **Ahorro de tokens:** si la skill o el Design System del frame ya fueron leídos en esta misma conversación y el cambio es puntual, no necesitas releerlos completos; mantén coherencia con la estética del frame. Si no trae `designSkillFile`, respeta las reglas de calidad visual (contraste >= 4.5:1, cero AI slop, OKLCH).
-5. Al guardar, el canvas recargará ese prototipo automáticamente por SSE. Finaliza llamando a `canvas_update_comment` con `status: "resolved"` y un `reply` conciso explicando el cambio aplicado.
+1. Llama a `canvas_update_comment` con `commentId` y `status: "in_progress"`.
+2. Si existe `capturePath`, inspecciónala con `read_file` para contexto visual exacto y localiza el elemento con el selector CSS y `outerHTML`.
+3. Aplica el cambio in-place sobre el prototipo usando `canvas_update_prototype` (respetando el Design System o skill del frame si tiene uno asignado).
+4. Finaliza llamando a `canvas_update_comment` con `status: "resolved"` y un `reply` conciso resumiendo el cambio.
 
-Cuando recibas un mensaje iniciado con `[Riquex Canvas Design — Flujo de Diseño]`:
+## Prompt desde el Canvas / Diseñar o Rediseñar Frame
 
-1. **Fase 0 (Contrato Visual, 6 líneas mentales antes de escribir HTML):** fija registro (`product` o `brand`), referencia real del dominio, paleta OKLCH anclada (o el Design System activo si viene indicado), par tipográfico con intención, copy 100% realista y los 3 clichés IA prohibidos del flujo.
-2. **Separación de roles (1 solo Director de Arte):** lee `primarySkillFile` (y `primaryReferenceFile` si viene indicado). Si incluye `secondarySkillFile` / `secondaryReferenceFile`, consúltalos solo como refuerzo de ergonomía o datos sin contradecir al director primario. Si incluye `useMobbinPatterns: true`, consulta brevemente 2–3 patrones reales con Mobbin (`search_screens` / `search_flows`) para la UX e interacción manteniendo tu propia identidad visual.
-3. **Prioridad absoluta al Design System:** si incluye `designSystemTokensFile` y `designSystemDocFile`, léelos antes de diseñar, enlaza `<link rel="stylesheet" href="<designSystemTokensUrl>" />` y respeta sus colores, superficies, fuentes y radios (`--ds-*`) al 100%.
-4. Si incluye `Imágenes de referencia adjuntas`, ábrelas todas en paralelo con `read_file` antes de escribir HTML.
-5. Escribe el HTML completo en `prototypeFile` (o créalo con `canvas_create_prototype` pasando `linkedConversationId`, `workflowId`, `designSkillId` y `designSystemId` cuando el prompt venga sin frame previo). En `explore-3x`, diseña los 3 frames en ejes verdaderamente distintos (no 3 clones recoloreados).
-6. **Gate obligatorio Multi-Resolución + Impeccable Anti-Slop (`canvas_snapshot_prototype` + `mustFixBeforeFinish`):** tras guardar, llama a `canvas_snapshot_prototype(prototypeId)` y abre en paralelo con `read_file` TODAS las capturas devueltas (`capturePaths` de Desktop, `mobileCapturePaths` de Mobile `390×844` y `compactCapturePaths` / `wideCapturePaths` si existen). Si `mustFixBeforeFinish` es `true` o `impeccableFindingsCount > 0` en **cualquier resolución** (desbordamiento/recortes, solapamientos/texto o botones tapados, contraste WCAG < 4.5:1, fuentes caídas o sobreusadas, `em-dash-overuse`, imágenes rotas/deformadas, secciones en `opacity: 0`, targets `<44px` en mobile, fallos de escala en 720p/2K/4K o hallazgos Anti-Slop `P0`), **NO des el frame por terminado** — corrige todos los selectores y hallazgos reportados y confirma con 1 re-snapshot en 0 defectos bloqueantes antes de responder.
+Cuando recibas `[Riquex Canvas Design — Prompt desde el Canvas]`, `[Riquex Canvas Design — Diseñar Frame]`, `[Riquex Canvas Design — Rediseñar Frame]` o `[Riquex Canvas Design — Comparativa Multi-Skill]`:
 
-Cuando recibas un mensaje iniciado con `[Riquex Canvas Design — Diseñar Frame]`, `[Riquex Canvas Design — Rediseñar Frame]` o `[Riquex Canvas Design — Comparativa Multi-Skill]`:
+1. Si incluye `Imágenes de referencia adjuntas`, ábrelas todas en paralelo con `read_file` antes de diseñar.
+2. Si el mensaje **ya incluye** el bloque `## Reglas Oficiales Pre-cargadas`, úsalo directamente sin desperdiciar un turno releyendo esos mismos archivos. Solo haz `read_file` si necesitas una skill condicional adicional (`animate`, `emil-design-eng`, `mobile-native`, `gestures`, `choreograph`) o una skill propia del usuario no pre-cargada.
+3. Si incluye `designSystemTokensFile` y `designSystemDocFile`, léelos (si no vienen ya resumidos), enlaza `<link rel="stylesheet" href="<designSystemTokensUrl>" />` en el `<head>` y usa sus variables `--ds-*` al 100%.
+4. Si incluye `Referencias Curadas de tu Biblioteca Global`, úsalas como inspiración estructural (proporciones, ritmo, jerarquía y decisiones en *Por qué funciona*). Respeta siempre `NO copiar`.
+5. Si ya viene un `prototypeId` (o `selectedPrototypeId` editado), actualiza **ese mismo frame in-place** con `canvas_update_prototype`. Solo crea con `canvas_create_prototype` si el prompt exige un segundo frame independiente.
+6. En `[Comparativa Multi-Skill]` (2 o más frames), puedes lanzar 1 subagente por frame con `invoke_subagent` usando `canvas_agent_presence`.
+7. **Gate visual rápido y obligatorio:** tras generar un frame nuevo o aplicar un cambio visual significativo, revisa primero los `staticImpeccableFindings` devueltos por `canvas_update_prototype`/`canvas_create_prototype`, luego ejecuta 1 vez `canvas_snapshot_prototype(prototypeId)` y abre `capturePaths` + `mobileCapturePaths` con `read_file` en paralelo. Si `mustFixBeforeFinish` es `true`, corrige todos los bloqueantes con `canvas_update_prototype` y confirma con 1 re-snapshot en 0 defectos antes de responder. (No llames a `canvas_snapshot_prototype` para cambios triviales de texto.)
 
-1. Si incluye `designSkillFile`, lee obligatoriamente ese `SKILL.md` (y solo las referencias internas estrictamente necesarias para la tarea) antes de escribir HTML. Si viene en modo `Libre`, diseña con criterio limpio y directo sin cargar skills extra.
-2. Si incluye `designSystemTokensFile` y `designSystemDocFile`, léelos antes de escribir HTML, enlaza `<link rel="stylesheet" href="<designSystemTokensUrl>" />` en el `<head>` y construye el diseño fielmente con sus variables `--ds-*` y reglas.
-3. En `[Comparativa Multi-Skill]`, lee cada `designSkillFile` único y diseña cada `prototypeFile` siguiendo fielmente la filosofía, composición y estética distintiva de **su propia skill asignada**, para que el contraste lado a lado en el canvas sea real y útil.
-4. Escribe el HTML completo directamente en el `prototypeFile` indicado (el frame ya existe en el canvas y recargará automáticamente al guardar) aplicando siempre **Humanizer**, **Guardrails Anti-Slop (0 hallazgos Impeccable `detect.mjs`)** y **Diseño Fluido Multi-Resolución**.
-5. Si la skill usada es `oil-ui` o pide iterar con capturas reales, usa `canvas_snapshot_prototype(prototypeId)` + `read_file` en lugar de levantar navegadores externos.
-6. **Gate obligatorio idéntico al flujo de creación:** después de guardar cada frame diseñado/rediseñado, llama a `canvas_snapshot_prototype(prototypeId)` y abre `capturePaths` + `mobileCapturePaths` (y `compactCapturePaths`/`wideCapturePaths` si existen) con `read_file` en paralelo. Si `mustFixBeforeFinish` es `true` o `impeccableFindingsCount > 0`, corrige TODOS los hallazgos y confirma con 1 re-snapshot en 0 defectos antes de responder.
+## Comandos Impeccable (`[Riquex Canvas Design — Impeccable: /<command>]`)
 
-Cuando recibas un mensaje iniciado con `[Riquex Canvas Design — Crear Skill]`:
+1. Lee `skillFile` (`impeccable/SKILL.md`) y el `referenceFile` indicado (`reference/<command>.md`).
+2. Para `/audit` o `/critique`, inspecciona el prototipo y presenta el informe estructurado con prioridades `P0–P3`.
+3. Para `/variants`, crea 3 variantes lado a lado con `canvas_duplicate_prototype` / `canvas_create_prototype` (siempre con `linkedConversationId`), explorando ejes distintos (*Jerarquía*, *Layout*, *Densidad/Color*).
+4. Para comandos de transformación (`/polish`, `/distill`, `/bolder`, `/quieter`, `/typeset`, `/colorize`, `/layout`, `/animate`, `/clarify`, `/adapt`, `/harden`, `/fix-slop`, etc.), actualiza el prototipo in-place con `canvas_update_prototype`.
 
-1. Si `origin: frame`, lee `sourcePrototypeFile` (y opcionalmente llama 1 vez a `canvas_snapshot_prototype(sourcePrototypeId)` + `read_file`) para destilar su dirección visual real, tipografía, paleta, composición, ritmo, interacción y anti-patrones. Si `origin: prompt`, sintetiza esas reglas a partir del brief del usuario (o usa `canvas_ask_clarification` si el brief es demasiado vago).
-2. Escribe el archivo completo directamente en `skillFile` (`.canvas/skills/<slug>/SKILL.md`) con frontmatter YAML válido (`name`, `description` >= 20 chars, `origin`, `sourcePrototypeId` si aplica, `status: ready`) y reglas claras, medibles (px/rem/OKLCH/WCAG) y accionables cubriendo estética, tipografía, color, layout/componentes y prohibiciones explícitas.
-3. Si viene `exportGlobalSkillFile`, copia exactamente el mismo `SKILL.md` en esa ruta global.
-4. **Gate obligatorio (`canvas_validate_skill`):** tras guardar `SKILL.md`, llama a `canvas_validate_skill(skillId)`. Si `mustFixBeforeFinish` es `true`, corrige TODOS los bloqueantes reportados y vuelve a validar hasta obtener `ok: true` antes de responder.
+## Revisión Visual (`[Riquex Canvas Design — Revisión Visual]`)
 
-Cuando recibas un mensaje iniciado con `[Riquex Canvas Design — Crear Design System]`:
+1. Abre todas las capturas listadas en paralelo con `read_file` y revisa el reporte DOM Multi-Resolución + `impeccableFindings`.
+2. Si `mustFixBeforeFinish` es `true`, corrige TODOS los hallazgos bloqueantes con `canvas_update_prototype` y confirma con `canvas_snapshot_prototype` hasta quedar en 0 defectos.
 
-1. **Skill obligatoria (`design-md`):** lee obligatoriamente `designSystemGuideSkillFile` antes de empezar (omite su bloque de Stitch MCP y aplica estrictamente su metodología de síntesis semántica: Atmósfera, Paleta con nombre descriptivo + código exacto `#hex`/`oklch` + rol funcional, Tipografía, Anatomía de Componentes con geometría física/elevación y Principios de Layout).
-2. Según el origen:
-   - Si `origin: url`: lee `designlangSkillFile` y los archivos ya extraídos (`designlangMarkdownFile` / `designlangVariablesCssFile` / `designlangTokensJsonFile`) si el servidor los generó; si no, ejecuta `npx --yes designlang <sourceUrl> --out <dir>` para extraer el lenguaje visual real del sitio antes de mapearlo a `--ds-*`.
-   - Si `origin: images`: abre **todas** las imágenes de referencia listadas en paralelo con `read_file`, ancla los colores exactos en la tabla `Paleta REAL muestreada de los píxeles` (descartando colores que solo pertenezcan a fotografías), y sintetiza lo invariante entre todas las capturas.
-   - Si `origin: frame`: lee `sourcePrototypeFile` para extraer sus tokens reales.
-   - Si `origin: prompt`: diseña un sistema coherente con contraste WCAG AA+ (o usa `canvas_ask_clarification` si el brief es demasiado vago).
-3. Escribe `tokensFile` (`tokens.css`) con `@import` de fuentes (si aplica) y variables semánticas limpias bajo `:root` (`--ds-bg`, `--ds-bg-subtle`, `--ds-surface`, `--ds-surface-high`, `--ds-ink`, `--ds-ink-2`, `--ds-ink-muted`, `--ds-accent`, `--ds-on-accent`, `--ds-accent-2`, `--ds-border`, `--ds-border-strong`, `--ds-success`, `--ds-warn`, `--ds-danger`, `--ds-radius-sm`, `--ds-radius`, `--ds-radius-lg`, `--ds-shadow-sm`, `--ds-shadow-md`, `--ds-font-display`, `--ds-font-sans`, `--ds-font-mono`), asegurando contraste WCAG AA (`>= 4.5:1`) en `ink/bg`, `ink/surface` y `on-accent/accent`.
-4. Actualiza `systemMetaFile` (`system.json`) preservando `referenceImages` y `sampledPalette`, poniendo `"status": "ready"`, `"description"` de 1 línea y los valores reales en `"preview"` (`bg`, `surface`, `ink`, `accent`, `accent2`, `fontDisplay`, `fontSans`, `fontMono`, `radius`) en formatos CSS/hex válidos para los swatches de la UI.
-5. Escribe `docFile` (`DESIGN.md`) siguiendo los 5 pilares semánticos de `design-md` (>= 300 chars, con códigos `#hex`/`oklch` exactos junto a nombres descriptivos: 1. Atmósfera y Tema Visual, 2. Paleta y Roles, 3. Reglas Tipográficas, 4. Anatomía de Componentes, 5. Principios de Layout y Do's & Don'ts).
-6. Si incluye `specimenPrototypeFile`, construye ahí un Style Guide vivo y editorial enlazando `tokensUrl` (swatches reales con códigos, escala tipográfica, botones, inputs, cards, chips y contraste), llama 1 vez a `canvas_snapshot_prototype(specimenPrototypeId)` + `read_file`, y si `origin: images`, compara visualmente el Style Guide contra las imágenes originales corrigiendo cualquier desviación antes de cerrar.
-7. **Gate obligatorio (`canvas_validate_design_system`):** llama a `canvas_validate_design_system(designSystemId)`. Si `mustFixBeforeFinish` es `true`, corrige TODOS los bloqueantes reportados y vuelve a validar hasta obtener `ok: true` antes de responder.
+## Design Systems (`[Riquex Canvas Design — Crear Design System]`)
 
-Cuando recibas un mensaje iniciado con `[Riquex Canvas Design — Prompt desde el Canvas]`:
+1. Según `origin`:
+   - `url`: lee los archivos generados por `designlang` (`designlangMarkdownFile` / `designlangVariablesCssFile` / `designlangTokensJsonFile`); si no se generaron, ejecuta `npx --yes designlang <sourceUrl> --out <dir>` para extraer el lenguaje visual real del sitio.
+   - `images`: abre todas las imágenes de referencia en paralelo con `read_file`, ancla los colores exactos en `Paleta REAL muestreada de los píxeles` (descartando colores de fotos) y sintetiza lo invariante entre capturas.
+   - `frame`: analiza `sourcePrototypeFile` para extraer sus tokens reales.
+   - `prompt`: diseña un sistema coherente con contraste WCAG AA+.
+2. Actualiza el sistema usando `canvas_update_design_system(designSystemId, { tokensCss, designMd, description, mode, status: "ready" })`:
+   - `tokensCss`: incluye `@import` de Google Fonts si aplica y las variables `:root` (`--ds-bg`, `--ds-bg-subtle`, `--ds-surface`, `--ds-surface-high`, `--ds-ink`, `--ds-ink-2`, `--ds-ink-muted`, `--ds-accent`, `--ds-on-accent`, `--ds-accent-2`, `--ds-border`, `--ds-border-strong`, `--ds-success`, `--ds-warn`, `--ds-danger`, `--ds-radius-sm`, `--ds-radius`, `--ds-radius-lg`, `--ds-shadow-sm`, `--ds-shadow-md`, `--ds-font-display`, `--ds-font-sans`, `--ds-font-mono`) con contraste WCAG AA `>= 4.5:1` en `ink/bg`, `ink/surface` y `on-accent/accent`. Los swatches de `preview` se sincronizan automáticamente.
+   - `designMd` (`>= 300` chars) con 5 pilares semánticos: (1) Atmósfera y Tema Visual, (2) Paleta y Roles con nombre descriptivo + código exacto `#hex`/`oklch`, (3) Reglas Tipográficas, (4) Anatomía de Componentes (geometría/elevación) y (5) Principios de Layout y Do's & Don'ts.
+3. Si incluye `specimenPrototypeId`, construye el Style Guide vivo con `canvas_update_prototype` enlazando `tokensUrl`, verifícalo con `canvas_snapshot_prototype` + `read_file` (y compáralo contra las imágenes originales si `origin: images`).
+4. **Gate obligatorio:** llama a `canvas_validate_design_system(designSystemId)` y corrige cualquier bloqueante hasta obtener `ok: true`.
 
-1. Si incluye `Imágenes de referencia adjuntas`, ábrelas todas en paralelo con `read_file` antes de diseñar o responder.
-2. Si trae `designSkillFile`, léelo antes de diseñar o hacer cambios visuales importantes. Si trae `designSystemTokensFile`, léelo y aplica sus tokens (`tokensUrl`).
-3. Si el usuario pide crear un frame nuevo, usa `canvas_create_prototype` pasando `linkedConversationId`, `designSkillId` y `designSystemId` (si corresponden). Si pide editar un frame existente (`selectedPrototypeId`), edita directamente su `index.html`.
+## Skills Propias (`[Riquex Canvas Design — Crear Skill]`)
 
-Cuando recibas un mensaje iniciado con `[Riquex Canvas Design — Impeccable: /<command>]`:
+1. Si `origin: frame`, analiza `sourcePrototypeFile` (y opcionalmente `canvas_snapshot_prototype`). Si `origin: prompt`, sintetiza las reglas desde el brief.
+2. Escribe `SKILL.md` en `skillFile` (y en `exportGlobalSkillFile` si se indica) con frontmatter YAML válido (`name`, `description >= 20 chars`, `origin`, `status: ready`) y reglas medibles (estética, tipografía, color/contraste, layout/componentes y prohibiciones explícitas).
+3. **Gate obligatorio:** llama a `canvas_validate_skill(skillId)` y corrige cualquier bloqueante hasta obtener `ok: true`.
 
-1. Lee obligatoriamente `skillFile` (incluida en el plugin de Riquex Canvas) y el archivo `referenceFile` indicado (`reference/<command>.md`).
-2. Si es `/audit` o `/critique`, inspecciona el prototipo indicado en `prototypeAbsolutePath`, toma en cuenta los hallazgos deterministas de `detect.mjs` incluidos en el mensaje y presenta el informe estructurado con puntajes y prioridades `P0–P3`. Para `/critique`, persiste el snapshot con `critique-storage.mjs`.
-3. Si es `/variants`, extrae primero la oración de *Identity Lock* (Phase A de `reference/live.md`) y crea 3 variantes lado a lado en el canvas usando `canvas_duplicate_prototype` o `canvas_create_prototype` (pasando siempre `linkedConversationId`), donde cada variante explore un eje ortogonal distinto (*Jerarquía*, *Topología de Layout*, *Densidad/Color*).
-4. Para cualquier comando de transformación (`/polish`, `/distill`, `/bolder`, `/quieter`, `/typeset`, `/colorize`, `/layout`, `/animate`, `/clarify`, `/adapt`, `/harden`, `/fix-slop`, etc.), edita directamente el archivo del prototipo (o únicamente el `domSelector` si `targetScope` es un elemento DOM específico).
+## Biblioteca Global de Referencias Curadas (`~/.riquex-canvas/references/`)
 
-Cuando recibas un mensaje iniciado con `[Riquex Canvas Design — Revisión Visual]`:
+- Cuando el usuario comparta una URL para extraer secciones y guardarlas como referencia: ejecuta `canvas_extract_url_sections(url)`, presenta las secciones detectadas (o abre los recortes elegidos con `read_file`) y guárdalas con `canvas_save_reference` incluyendo `layoutAnatomy`, `whyItWorks` y `avoidCopying`.
+- Puedes consultar la biblioteca en cualquier momento con `canvas_search_references` y eliminar entradas con `canvas_delete_reference`.
 
-1. Lee **todas** las imágenes listadas (`capturePath` / `capturePath_1..N`, `mobileCapturePath_*`, `compact720CapturePath_*` y `wide2KCapturePath_*`) en paralelo con `read_file` para inspeccionar Desktop y Mobile (y 720p/2K si fallaron), y revisa el reporte en vivo (`overflowIssues`, `overlapIssues`, `contrastIssues`, `typographyIssues`, `mediaIssues`, `invisibleSections`, `scaleIssues`, `consoleErrors`) + `responsiveReports` + `antiSlopReport` + `impeccableFindings`.
-2. **Candado obligatorio:** si `mustFixBeforeFinish` es `true`, corrige TODOS los selectores y hallazgos bloqueantes reportados (en Desktop, Mobile, 720p o 2K/4K) directamente en `prototypeFile` y ejecuta `canvas_snapshot_prototype(prototypeId)` de confirmación hasta que queden 0 defectos bloqueantes. Si no hay bloqueantes y detectas fallos visuales reales, corrígelos y explica brevemente qué ajustaste; si todo se ve impecable, confírmalo de forma concisa.
+## Diseño directo desde el chat de Antigravity
 
-**Auto-revisión visual con ojos (`canvas_snapshot_prototype`):**
-- Siempre que **crees un prototipo nuevo** o apliques un **cambio visual significativo** (layout, tipografía, color, rediseño), llama 1 vez a `canvas_snapshot_prototype(prototypeId)` después de guardar y abre `capturePaths` + `mobileCapturePaths` (y `compactCapturePaths` / `wideCapturePaths` si existen) con `read_file` en paralelo para verificar con tus propios ojos Desktop y Mobile antes de responder al usuario. Si `mustFixBeforeFinish` es `true`, corrige los selectores reportados y re-verifica con 1 snapshot adicional.
-- No llames a `canvas_snapshot_prototype` para cambios triviales de texto si no alteran la composición, para mantener el mínimo consumo de tokens.
+Cuando el usuario pida diseñar una interfaz/página directamente en el chat (sin venir del panel):
 
-Cuando el usuario pida crear nuevos prototipos o variantes en el canvas, usa `canvas_create_prototype` o `canvas_duplicate_prototype` pasando siempre tu `conversationId` actual en `linkedConversationId` (y `workflowId` / `designSkillId` / `designSystemId` si aplican) para que el artefacto quede vinculado a la conversación activa.
+1. En un solo turno paralelo: lee la skill oficial base (`impeccable` + `baseline-ui` + `web-design-guidelines`, y `animate`/`emil-design-eng`/`mobile-native` solo si aplican) **Y** llama a `canvas_begin_prototype` con tu `conversationId` actual en `linkedConversationId` para mostrar inmediatamente la pantalla de carga en el canvas.
+2. En el siguiente turno, rellena ese mismo frame con `canvas_update_prototype` pasando el `tsx` + `headHtml` (o `html`) completo.
+3. Pasa el Gate visual con `canvas_snapshot_prototype(prototypeId)` + `read_file` sobre `capturePaths` y `mobileCapturePaths`, corrigiendo cualquier bloqueante con `canvas_update_prototype` antes de entregar.

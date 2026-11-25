@@ -72,16 +72,24 @@ function runNodeScript(
  */
 export async function scanPrototypeWithImpeccable(
   store: CanvasStore,
-  prototype: PrototypeMeta
+  prototype: PrototypeMeta,
+  opts?: { includeTrend?: boolean }
 ): Promise<ImpeccableScanResult> {
   const skillRoot = resolveImpeccableRoot();
   const detectScript = path.join(skillRoot, "scripts", "detect.mjs");
   const critiqueScript = path.join(skillRoot, "scripts", "critique-storage.mjs");
-  const targetHtml = path.join(store.prototypesDir, prototype.id, "index.html");
+  const protoDir = path.join(store.prototypesDir, prototype.id);
+  const tsxCandidate = path.join(protoDir, "App.tsx");
+  const htmlCandidate = path.join(protoDir, "index.html");
+  // Scan App.tsx when React mode is active (index.html is only a thin shell)
+  const targetFile = fs.existsSync(tsxCandidate) ? tsxCandidate : htmlCandidate;
 
+  const includeTrend = opts?.includeTrend === true;
   const [detectRes, slugRes] = await Promise.all([
-    runNodeScript(detectScript, ["--json", targetHtml], store.workspaceDir),
-    runNodeScript(critiqueScript, ["slug", targetHtml], store.workspaceDir)
+    runNodeScript(detectScript, ["--json", targetFile], store.workspaceDir),
+    includeTrend
+      ? runNodeScript(critiqueScript, ["slug", targetFile], store.workspaceDir)
+      : Promise.resolve({ code: 1, stdout: "", stderr: "" })
   ]);
 
   let findings: ImpeccableFinding[] = [];
