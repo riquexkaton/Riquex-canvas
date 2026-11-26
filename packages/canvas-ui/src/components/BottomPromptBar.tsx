@@ -111,9 +111,12 @@ export function BottomPromptBar() {
     useCuratedReferences,
     references,
     pinnedReferenceIds,
+    referenceMode,
     setActiveConversationId,
     togglePinnedReference,
     clearPinnedReferences,
+    setReferenceMode,
+    linkPrototypeReference,
     setLauncherOpen,
     showToast
   } = useCanvasStore(
@@ -126,9 +129,12 @@ export function BottomPromptBar() {
       useCuratedReferences: s.useCuratedReferences,
       references: s.references,
       pinnedReferenceIds: s.pinnedReferenceIds,
+      referenceMode: s.referenceMode,
       setActiveConversationId: s.setActiveConversationId,
       togglePinnedReference: s.togglePinnedReference,
       clearPinnedReferences: s.clearPinnedReferences,
+      setReferenceMode: s.setReferenceMode,
+      linkPrototypeReference: s.linkPrototypeReference,
       setLauncherOpen: s.setLauncherOpen,
       showToast: s.showToast
     }))
@@ -210,7 +216,7 @@ export function BottomPromptBar() {
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [text]);
+  }, [text, pinnedRefObjects.length, referenceMode]);
 
   useEffect(() => {
     if (!launcherOpen) return;
@@ -323,6 +329,7 @@ export function BottomPromptBar() {
           interactive,
           useCuratedReferences,
           pinnedReferenceIds,
+          referenceMode,
           selectedPrototypeId: targetProto?.id ?? null,
           images: attachments.map((a) => ({ name: a.name, dataUrl: a.dataUrl }))
         })
@@ -346,9 +353,13 @@ export function BottomPromptBar() {
           : data.prototype
             ? [data.prototype]
             : [];
+        const primaryPinnedId = pinnedReferenceIds[0] ?? null;
         for (const created of createdList) {
           if (created && typeof created.id === "string") {
             useCanvasStore.getState().upsertPrototype(created);
+            if (primaryPinnedId) {
+              linkPrototypeReference(created.id, primaryPinnedId);
+            }
           }
         }
         if (createdList[0] && typeof createdList[0].id === "string") {
@@ -402,6 +413,14 @@ export function BottomPromptBar() {
       >
         <MessageSquareText className="h-3.5 w-3.5 shrink-0" />
         <span className="max-w-[200px] truncate">{collapsedPreview}</span>
+        {pinnedRefObjects.length > 0 && (
+          <span className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 font-mono text-[9.5px]">
+            <Bookmark className="h-2.5 w-2.5" />
+            <span>
+              {pinnedRefObjects.length}·{referenceMode === "faithful" ? "Fiel" : "Insp"}
+            </span>
+          </span>
+        )}
         <kbd className="rounded-[5px] px-1.5 py-0.5 font-mono text-[9.5px]">/</kbd>
       </div>
 
@@ -448,6 +467,14 @@ export function BottomPromptBar() {
                 >
                   <MessageSquareText className="h-3.5 w-3.5 shrink-0 text-[var(--cs-primary)]" />
                   <span className="max-w-[200px] truncate">{collapsedPreview}</span>
+                  {pinnedRefObjects.length > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--cs-secondary-container)] px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-[var(--cs-on-secondary)]">
+                      <Bookmark className="h-2.5 w-2.5" />
+                      <span>
+                        {pinnedRefObjects.length}·{referenceMode === "faithful" ? "Fiel" : "Insp"}
+                      </span>
+                    </span>
+                  )}
                   <kbd className="rounded-[5px] bg-[var(--cs-surface)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--cs-ink-3)]">
                     /
                   </kbd>
@@ -507,9 +534,46 @@ export function BottomPromptBar() {
                     </div>
                   )}
 
-                  {/* Pinned References from Biblioteca de Buen Gusto */}
+                  {/* Pinned References from Biblioteca de Buen Gusto + Faithful/Inspire Mode Toggle */}
                   {pinnedRefObjects.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="inline-flex h-6 items-center rounded-full bg-[var(--cs-surface)] p-0.5 text-[10px] font-semibold">
+                        <Tooltip
+                          label="Modo Fiel"
+                          description="Lee la captura Retina, Google Fonts, tokens reales y skeleton.html para replicar con máxima fidelidad."
+                          placement="top"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setReferenceMode("faithful")}
+                            className={`h-5 rounded-full px-2 transition ${
+                              referenceMode === "faithful"
+                                ? "bg-[var(--cs-primary)] text-[var(--cs-on-primary)]"
+                                : "text-[var(--cs-ink-2)] hover:text-[var(--cs-ink)]"
+                            }`}
+                          >
+                            Fiel
+                          </button>
+                        </Tooltip>
+                        <Tooltip
+                          label="Modo Inspiración"
+                          description="Toma ritmo, proporciones y jerarquía adaptando paleta y marca."
+                          placement="top"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setReferenceMode("inspire")}
+                            className={`h-5 rounded-full px-2 transition ${
+                              referenceMode === "inspire"
+                                ? "bg-[var(--cs-primary)] text-[var(--cs-on-primary)]"
+                                : "text-[var(--cs-ink-2)] hover:text-[var(--cs-ink)]"
+                            }`}
+                          >
+                            Inspiración
+                          </button>
+                        </Tooltip>
+                      </div>
+
                       {pinnedRefObjects.map((ref) => (
                         <span
                           key={ref.id}

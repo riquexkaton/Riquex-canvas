@@ -1,20 +1,26 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowLeft,
   Bookmark,
   Check,
   ExternalLink,
+  FileCode2,
   Globe,
+  ImagePlus,
   Layers,
   LayoutGrid,
   Loader2,
+  Pencil,
   Pin,
   Plus,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
+  Upload,
+  Wand2,
   X
 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
@@ -22,23 +28,29 @@ import type {
   DesignReferenceEntry,
   ExtractedSectionCandidate,
   ReferenceCategory,
+  ReferenceDensity,
+  ReferenceRegister,
   ReferenceTone,
   UrlExtractionResult
 } from "@riquex/shared";
 import { useCanvasStore } from "../store/canvasStore";
 import { apiFetch, apiUrl } from "../lib/api";
 import { M3_SPRING_FAST } from "../lib/motion";
+import { CaelestiaSelect, type CaelestiaSelectOption } from "./CaelestiaSelect";
 import { ConcaveCorner } from "./ConcaveCorner";
 import { Tooltip } from "./Tooltip";
 
 type CategoryGroup =
   | "all"
+  | "pages"
   | "hero"
   | "editorial"
   | "sections"
   | "conversion"
   | "product"
   | "chrome";
+
+type SubViewMode = "gallery" | "url" | "upload";
 
 const CATEGORY_GROUPS: Array<{
   id: CategoryGroup;
@@ -47,12 +59,13 @@ const CATEGORY_GROUPS: Array<{
   matches: ReferenceCategory[];
 }> = [
   { id: "all", label: "Todas", subtitle: "Biblioteca completa", matches: [] },
+  { id: "pages", label: "Páginas", subtitle: "Sistemas y landings completas", matches: ["full-page"] },
   { id: "hero", label: "Heroes", subtitle: "Aperturas y above-the-fold", matches: ["hero"] },
   {
     id: "editorial",
     label: "Editorial",
     subtitle: "Índices, manifiestos y hairlines",
-    matches: ["editorial-index", "full-page"]
+    matches: ["editorial-index"]
   },
   {
     id: "sections",
@@ -81,6 +94,7 @@ const CATEGORY_GROUPS: Array<{
 ];
 
 const CATEGORY_LABELS: Record<ReferenceCategory, string> = {
+  "full-page": "Página completa",
   hero: "Hero",
   navbar: "Navbar",
   "feature-band": "Feature",
@@ -94,13 +108,57 @@ const CATEGORY_LABELS: Record<ReferenceCategory, string> = {
   "data-table": "Tabla",
   "card-system": "Cards",
   "interactive-widget": "Widget",
-  "full-page": "Página",
   other: "Otro"
 };
 
-function stagingImageUrl(extractionId: string, desktopImagePath: string): string {
-  const fileName = desktopImagePath.split(/[\\/]/).pop() || "sec-01-desktop.jpg";
-  return apiUrl(`api/references/staging/${encodeURIComponent(extractionId)}/${encodeURIComponent(fileName)}`);
+const ALL_CATEGORIES = Object.keys(CATEGORY_LABELS) as ReferenceCategory[];
+
+const CATEGORY_OPTIONS: Array<CaelestiaSelectOption<ReferenceCategory>> = ALL_CATEGORIES.map(
+  (c) => ({ value: c, label: CATEGORY_LABELS[c] })
+);
+
+const SECTION_CATEGORY_OPTIONS: Array<CaelestiaSelectOption<ReferenceCategory>> =
+  ALL_CATEGORIES.filter((c) => c !== "full-page").map((c) => ({
+    value: c,
+    label: CATEGORY_LABELS[c]
+  }));
+
+const TONE_OPTIONS: Array<CaelestiaSelectOption<ReferenceTone>> = [
+  { value: "dark", label: "Oscuro" },
+  { value: "light", label: "Claro" },
+  { value: "tinted", label: "Tintado" }
+];
+
+const REGISTER_OPTIONS: Array<CaelestiaSelectOption<ReferenceRegister>> = [
+  { value: "brand", label: "Brand / Landing" },
+  { value: "product", label: "Product / App UI" }
+];
+
+const DENSITY_OPTIONS: Array<CaelestiaSelectOption<ReferenceDensity>> = [
+  { value: "airy", label: "Airy" },
+  { value: "balanced", label: "Balanced" },
+  { value: "dense", label: "Dense" }
+];
+
+function stagingImageUrl(extractionId: string, imagePath: string): string {
+  const fileName = imagePath.split(/[\\/]/).pop() || "sec-01-desktop.jpg";
+  return apiUrl(
+    `api/references/staging/${encodeURIComponent(extractionId)}/${encodeURIComponent(fileName)}`
+  );
+}
+
+function sectionImageUrl(refId: string, imgPath: string): string {
+  const fileName = imgPath.split(/[\\/]/).pop() || "sec-01.jpg";
+  return apiUrl(
+    `api/references/${encodeURIComponent(refId)}/section-image/${encodeURIComponent(fileName)}`
+  );
+}
+
+interface SectionDraftOverrides {
+  title: string;
+  category: ReferenceCategory;
+  tone: ReferenceTone;
+  note: string;
 }
 
 export function ReferencesDrawer() {
@@ -109,24 +167,60 @@ export function ReferencesDrawer() {
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
   const [selectedRef, setSelectedRef] = useState<DesignReferenceEntry | null>(null);
+  const [activePreviewUrl, setActivePreviewUrl] = useState<string | null>(null);
+  const [subView, setSubView] = useState<SubViewMode>("gallery");
 
-  // URL Extractor sub-view state
-  const [extractMode, setExtractMode] = useState(false);
+  // URL Extractor state
   const [urlInput, setUrlInput] = useState("");
+  const [showAdvancedExtract, setShowAdvancedExtract] = useState(false);
+  const [selectorInput, setSelectorInput] = useState("");
+  const [includeMobile, setIncludeMobile] = useState(false);
+  const [viewportBands, setViewportBands] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [extraction, setExtraction] = useState<UrlExtractionResult | null>(null);
   const [savingSectionIds, setSavingSectionIds] = useState<Record<string, boolean>>({});
   const [savedSectionIds, setSavedSectionIds] = useState<Record<string, boolean>>({});
-  const [sectionNotes, setSectionNotes] = useState<Record<string, string>>({});
+  const [sectionDrafts, setSectionDrafts] = useState<Record<string, SectionDraftOverrides>>({});
+  const [fullPageTitle, setFullPageTitle] = useState("");
+  const [fullPageNote, setFullPageNote] = useState("");
+  const [savingFullPage, setSavingFullPage] = useState(false);
+  const [savedFullPage, setSavedFullPage] = useState(false);
+
+  // Upload Screenshot state
+  const uploadInputRef = useRef<HTMLInputElement>(null);
+  const [uploadDataUrl, setUploadDataUrl] = useState<string | null>(null);
+  const [uploadTitle, setUploadTitle] = useState("");
+  const [uploadSourceUrl, setUploadSourceUrl] = useState("");
+  const [uploadCategory, setUploadCategory] = useState<ReferenceCategory>("hero");
+  const [uploadTone, setUploadTone] = useState<ReferenceTone>("dark");
+  const [uploadRegister, setUploadRegister] = useState<ReferenceRegister>("brand");
+  const [uploadNote, setUploadNote] = useState("");
+  const [uploading, setUploading] = useState(false);
+
+  // Inline Edit state (Detail view)
+  const [editing, setEditing] = useState(false);
+  const [editTitle, setEditTitle] = useState("");
+  const [editCategory, setEditCategory] = useState<ReferenceCategory>("hero");
+  const [editTone, setEditTone] = useState<ReferenceTone>("dark");
+  const [editRegister, setEditRegister] = useState<ReferenceRegister>("brand");
+  const [editDensity, setEditDensity] = useState<ReferenceDensity>("balanced");
+  const [editIndustries, setEditIndustries] = useState("");
+  const [editTags, setEditTags] = useState("");
+  const [editAnatomy, setEditAnatomy] = useState("");
+  const [editNotes, setEditNotes] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [curatingId, setCuratingId] = useState<string | null>(null);
 
   const {
     referencesOpen,
     references,
     pinnedReferenceIds,
     useCuratedReferences,
+    activeConversationId,
     setReferencesOpen,
     setReferences,
     togglePinnedReference,
+    setReferenceMode,
     setUseCuratedReferences,
     showToast
   } = useCanvasStore(
@@ -135,9 +229,11 @@ export function ReferencesDrawer() {
       references: s.references,
       pinnedReferenceIds: s.pinnedReferenceIds,
       useCuratedReferences: s.useCuratedReferences,
+      activeConversationId: s.activeConversationId,
       setReferencesOpen: s.setReferencesOpen,
       setReferences: s.setReferences,
       togglePinnedReference: s.togglePinnedReference,
+      setReferenceMode: s.setReferenceMode,
       setUseCuratedReferences: s.setUseCuratedReferences,
       showToast: s.showToast
     }))
@@ -151,6 +247,12 @@ export function ReferencesDrawer() {
         const data = await res.json();
         if (Array.isArray(data?.references)) {
           setReferences(data.references);
+          if (typeof data.useCuratedReferences === "boolean") {
+            setUseCuratedReferences(data.useCuratedReferences);
+          }
+          setSelectedRef((prev) =>
+            prev ? data.references.find((r: DesignReferenceEntry) => r.id === prev.id) ?? null : null
+          );
         }
       }
     } catch {
@@ -163,8 +265,52 @@ export function ReferencesDrawer() {
   useEffect(() => {
     if (referencesOpen) {
       void loadReferences();
+    } else {
+      setSubView("gallery");
+      setSelectedRef(null);
+      setEditing(false);
+      setActivePreviewUrl(null);
     }
   }, [referencesOpen]);
+
+  // Reset detail preview & edit mode when switching selectedRef
+  useEffect(() => {
+    setActivePreviewUrl(null);
+    setEditing(false);
+    if (selectedRef) {
+      setEditTitle(selectedRef.title);
+      setEditCategory(selectedRef.category);
+      setEditTone(selectedRef.tone);
+      setEditRegister(selectedRef.register);
+      setEditDensity(selectedRef.density);
+      setEditIndustries(selectedRef.industries.join(", "));
+      setEditTags(selectedRef.tags.join(", "));
+      setEditAnatomy(selectedRef.layoutAnatomy);
+      setEditNotes(selectedRef.userNotes);
+    }
+  }, [selectedRef?.id]);
+
+  // Paste image listener when in Upload subview
+  useEffect(() => {
+    if (!referencesOpen || subView !== "upload") return;
+    const onPaste = (e: ClipboardEvent) => {
+      const item = Array.from(e.clipboardData?.items ?? []).find((i) =>
+        i.type.startsWith("image/")
+      );
+      const file = item?.getAsFile();
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === "string") {
+          setUploadDataUrl(reader.result);
+          if (!uploadTitle) setUploadTitle("Captura de referencia");
+        }
+      };
+      reader.readAsDataURL(file);
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [referencesOpen, subView, uploadTitle]);
 
   const filteredReferences = useMemo(() => {
     const activeGroup = CATEGORY_GROUPS.find((g) => g.id === group);
@@ -206,14 +352,51 @@ export function ReferencesDrawer() {
     }).catch(() => {});
   };
 
-  const handleDelete = async (ref: DesignReferenceEntry) => {
-    const res = await apiFetch(`api/references/${encodeURIComponent(ref.id)}`, {
-      method: "DELETE"
+  const confirmDelete = (ref: DesignReferenceEntry) => {
+    useCanvasStore.getState().setDialog({
+      kind: "confirm",
+      title: "Eliminar referencia",
+      message: `¿Seguro que quieres eliminar "${ref.title}" de tu biblioteca global? Esta acción borra las capturas del disco.`,
+      confirmLabel: "Eliminar",
+      danger: true,
+      onConfirm: async () => {
+        const res = await apiFetch(`api/references/${encodeURIComponent(ref.id)}`, {
+          method: "DELETE"
+        });
+        if (res.ok) {
+          setReferences(references.filter((r) => r.id !== ref.id));
+          if (selectedRef?.id === ref.id) setSelectedRef(null);
+          showToast("Referencia eliminada de la biblioteca", "info");
+        }
+      }
     });
-    if (res.ok) {
-      setReferences(references.filter((r) => r.id !== ref.id));
-      if (selectedRef?.id === ref.id) setSelectedRef(null);
-      showToast("Referencia eliminada de la biblioteca", "info");
+  };
+
+  const triggerAiCurate = async (referenceIds: string[]) => {
+    if (referenceIds.length === 0) return;
+    setCuratingId(referenceIds[0]);
+    try {
+      const res = await apiFetch("api/references/curate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          referenceIds,
+          conversationId: activeConversationId
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.dispatched) {
+        showToast(
+          "Enviado a Antigravity para curación visual (se actualizará automáticamente)",
+          "success"
+        );
+      } else {
+        showToast(data?.reason || "No se pudo enviar a curación con IA.", "warn");
+      }
+    } catch {
+      showToast("Error de red al solicitar curación con IA.", "error");
+    } finally {
+      setCuratingId(null);
     }
   };
 
@@ -225,18 +408,38 @@ export function ReferencesDrawer() {
     setExtracting(true);
     setExtraction(null);
     setSavedSectionIds({});
-    setSectionNotes({});
+    setSavedFullPage(false);
+    setSectionDrafts({});
     try {
       const res = await apiFetch("api/references/extract", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: normalized, includeMobile: false, maxSections: 12 })
+        body: JSON.stringify({
+          url: normalized,
+          includeMobile,
+          maxSections: 14,
+          selector: selectorInput.trim() || undefined,
+          viewportMode: viewportBands ? "viewport-bands" : "auto"
+        })
       });
       const data = await res.json();
       if (res.ok && data?.ok && data.extraction) {
-        setExtraction(data.extraction);
+        const ext = data.extraction as UrlExtractionResult;
+        setExtraction(ext);
+        setFullPageTitle(`${ext.hostname} — ${ext.pageTitle ? ext.pageTitle.slice(0, 42) : "Página completa"}`);
+        setFullPageNote("");
+        const drafts: Record<string, SectionDraftOverrides> = {};
+        for (const sec of ext.sections) {
+          drafts[sec.sectionId] = {
+            title: `${ext.hostname} — ${sec.suggestedTitle}`,
+            category: sec.suggestedCategory,
+            tone: sec.sectionTone ?? ext.paletteSummary.tone ?? "light",
+            note: ""
+          };
+        }
+        setSectionDrafts(drafts);
         showToast(
-          `${data.extraction.sections.length} secciones detectadas en ${data.extraction.hostname}`,
+          `${ext.sections.length} secciones Retina capturadas en ${ext.hostname}`,
           "success"
         );
       } else {
@@ -249,16 +452,55 @@ export function ReferencesDrawer() {
     }
   };
 
-  const handleQuickSaveSection = async (sec: ExtractedSectionCandidate) => {
+  const handleSaveFullPage = async (curateWithAi: boolean) => {
+    if (!extraction || savingFullPage) return;
+    setSavingFullPage(true);
+    try {
+      const res = await apiFetch("api/references/save-full-page", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          extractionId: extraction.extractionId,
+          title: fullPageTitle.trim() || `${extraction.hostname} — Página completa`,
+          register: "brand",
+          tone: extraction.paletteSummary.tone,
+          density: "balanced",
+          userNotes: fullPageNote.trim(),
+          curatedBy: curateWithAi ? "auto" : "user"
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data?.ok && data.reference) {
+        setSavedFullPage(true);
+        void loadReferences();
+        showToast("Página completa + design tokens + bandas guardadas", "success");
+        if (curateWithAi) {
+          void triggerAiCurate([data.reference.id]);
+        }
+      } else {
+        showToast(data?.error || "No se pudo guardar la página completa.", "error");
+      }
+    } finally {
+      setSavingFullPage(false);
+    }
+  };
+
+  const handleSaveSection = async (sec: ExtractedSectionCandidate, curateWithAi: boolean) => {
     if (!extraction || savingSectionIds[sec.sectionId]) return;
     setSavingSectionIds((prev) => ({ ...prev, [sec.sectionId]: true }));
     try {
-      const note = (sectionNotes[sec.sectionId] || "").trim();
-      const fonts = sec.metrics.fontFamilies.slice(0, 2).join(" + ") || "Sans editorial";
+      const draft = sectionDrafts[sec.sectionId] ?? {
+        title: `${extraction.hostname} — ${sec.suggestedTitle}`,
+        category: sec.suggestedCategory,
+        tone: sec.sectionTone ?? extraction.paletteSummary.tone,
+        note: ""
+      };
+      const fonts = sec.metrics.fontFamilies.slice(0, 2).join(" + ") || "Sans";
       const layoutAnatomy = `Bloque ${sec.metrics.layoutType} de ${sec.metrics.width}×${sec.metrics.height}px${sec.metrics.gridColumns ? ` (grid: ${sec.metrics.gridColumns})` : ""}, tipografía ${fonts} (H:${sec.metrics.headingPx ?? "auto"}px / body:${sec.metrics.bodyPx ?? "auto"}px), paddingY ${sec.metrics.paddingY}px, radio ${sec.metrics.borderRadius}.`;
       const whyItWorks = [
-        note || `Composición ${sec.metrics.layoutType} limpia en tono ${extraction.paletteSummary.tone} capturada desde ${extraction.hostname}`,
-        `Escala tipográfica y proporción vertical (${sec.metrics.height}px) bien equilibradas`
+        draft.note.trim() ||
+          `Composición ${sec.metrics.layoutType} en tono ${draft.tone} capturada desde ${extraction.hostname}`,
+        `Incluye captura Retina 2x y blueprint estructural (skeleton.html) para reconstrucción fiel`
       ];
 
       const res = await apiFetch("api/references/save", {
@@ -267,28 +509,31 @@ export function ReferencesDrawer() {
         body: JSON.stringify({
           extractionId: extraction.extractionId,
           sectionId: sec.sectionId,
-          title: `${extraction.hostname} — ${sec.suggestedTitle}`,
-          category: sec.suggestedCategory,
-          register: ["dashboard-shell", "data-table", "interactive-widget"].includes(
-            sec.suggestedCategory
-          )
+          title: draft.title.trim() || `${extraction.hostname} — ${sec.suggestedTitle}`,
+          category: draft.category,
+          register: ["dashboard-shell", "data-table", "interactive-widget"].includes(draft.category)
             ? "product"
             : "brand",
-          tone: extraction.paletteSummary.tone,
-          density: sec.metrics.paddingY >= 96 ? "airy" : sec.metrics.paddingY <= 32 ? "dense" : "balanced",
+          tone: draft.tone,
+          density:
+            sec.metrics.paddingY >= 96 ? "airy" : sec.metrics.paddingY <= 32 ? "dense" : "balanced",
+          curatedBy: curateWithAi ? "auto" : "user",
           industries: [],
-          tags: [sec.metrics.layoutType, extraction.paletteSummary.tone],
+          tags: [sec.metrics.layoutType, draft.tone, draft.category],
           layoutAnatomy,
           whyItWorks,
           avoidCopying: [`No copiar marca ni textos literales de ${extraction.hostname}`],
-          userNotes: note
+          userNotes: draft.note.trim()
         })
       });
       const data = await res.json();
-      if (res.ok && data?.ok) {
+      if (res.ok && data?.ok && data.reference) {
         setSavedSectionIds((prev) => ({ ...prev, [sec.sectionId]: true }));
         void loadReferences();
-        showToast("Sección guardada en tu biblioteca global", "success");
+        showToast("Sección guardada con blueprint en tu biblioteca", "success");
+        if (curateWithAi) {
+          void triggerAiCurate([data.reference.id]);
+        }
       } else {
         showToast(data?.error || "No se pudo guardar la sección.", "error");
       }
@@ -296,6 +541,139 @@ export function ReferencesDrawer() {
       setSavingSectionIds((prev) => ({ ...prev, [sec.sectionId]: false }));
     }
   };
+
+  const handleUploadFile = (file: File | undefined) => {
+    if (!file || !file.type.startsWith("image/")) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setUploadDataUrl(reader.result);
+        if (!uploadTitle) {
+          setUploadTitle(file.name.replace(/\.[^.]+$/, "").replace(/[-_]+/g, " "));
+        }
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSaveUpload = async (curateWithAi: boolean) => {
+    if (!uploadDataUrl || !uploadTitle.trim() || uploading) return;
+    setUploading(true);
+    try {
+      let host = "captura-local";
+      if (uploadSourceUrl.trim()) {
+        try {
+          host = new URL(
+            /^https?:\/\//i.test(uploadSourceUrl.trim())
+              ? uploadSourceUrl.trim()
+              : `https://${uploadSourceUrl.trim()}`
+          ).hostname.replace(/^www\./i, "");
+        } catch {
+          host = "captura-local";
+        }
+      }
+      const res = await apiFetch("api/references/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          imageDataUrl: uploadDataUrl,
+          title: uploadTitle.trim(),
+          sourceUrl: uploadSourceUrl.trim(),
+          sourceHostname: host,
+          category: uploadCategory,
+          register: uploadRegister,
+          tone: uploadTone,
+          density: "balanced",
+          curatedBy: curateWithAi ? "auto" : "user",
+          userNotes: uploadNote.trim()
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data?.ok && data.reference) {
+        void loadReferences();
+        setUploadDataUrl(null);
+        setUploadTitle("");
+        setUploadSourceUrl("");
+        setUploadNote("");
+        setSubView("gallery");
+        showToast("Captura guardada en tu biblioteca global", "success");
+        if (curateWithAi) {
+          void triggerAiCurate([data.reference.id]);
+        }
+      } else {
+        showToast(data?.error || "No se pudo guardar la captura.", "error");
+      }
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleSaveEdit = async () => {
+    if (!selectedRef || savingEdit) return;
+    setSavingEdit(true);
+    try {
+      const res = await apiFetch(`api/references/${encodeURIComponent(selectedRef.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: editTitle.trim() || selectedRef.title,
+          category: editCategory,
+          tone: editTone,
+          register: editRegister,
+          density: editDensity,
+          industries: editIndustries
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean),
+          tags: editTags
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean),
+          layoutAnatomy: editAnatomy.trim() || selectedRef.layoutAnatomy,
+          userNotes: editNotes.trim(),
+          curatedBy: "user"
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data?.ok && data.reference) {
+        setSelectedRef(data.reference);
+        setEditing(false);
+        void loadReferences();
+        showToast("Ficha actualizada correctamente", "success");
+      } else {
+        showToast(data?.error || "No se pudo actualizar la ficha.", "error");
+      }
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const pinReferenceWithMode = (refId: string, mode: "faithful" | "inspire") => {
+    const alreadyPinned = pinnedReferenceIds.includes(refId);
+    setReferenceMode(mode);
+    if (!alreadyPinned) {
+      if (pinnedReferenceIds.length >= 3) {
+        showToast("Máximo 3 referencias fijadas (se reemplazó la más antigua)", "info");
+      }
+      togglePinnedReference(refId);
+    }
+    showToast(
+      mode === "faithful"
+        ? "Fijada en MODO FIEL (leerá captura + tokens + estructura)"
+        : "Fijada como Inspiración estructural",
+      "success"
+    );
+  };
+
+  const swatches = selectedRef
+    ? [
+        { label: "bg", hex: selectedRef.metrics.backgroundColor },
+        { label: "ink", hex: selectedRef.metrics.textColor },
+        { label: "muted", hex: selectedRef.metrics.mutedTextColor },
+        { label: "accent", hex: selectedRef.metrics.accentColor },
+        { label: "border", hex: selectedRef.metrics.borderColor }
+      ].filter((s) => Boolean(s.hex))
+    : [];
 
   return (
     <AnimatePresence>
@@ -306,9 +684,8 @@ export function ReferencesDrawer() {
           animate={{ x: "0%" }}
           exit={{ x: "104%" }}
           transition={{ type: "spring", stiffness: 360, damping: 34, mass: 0.88 }}
-          className="os-squircle pointer-events-auto absolute bottom-[48px] right-0 top-[48px] z-40 flex w-[min(920px,calc(100%-16px))] flex-col rounded-l-[38px] bg-[var(--cs-shell)] p-5"
+          className="os-squircle pointer-events-auto absolute bottom-[48px] right-0 top-[48px] z-40 flex w-[min(960px,calc(100%-16px))] flex-col rounded-l-[38px] bg-[var(--cs-shell)] p-5"
         >
-          {/* Welded Concave Corners Fusing the Drawer into the Right Bezel */}
           <ConcaveCorner
             position="bottom-left"
             size={20}
@@ -323,14 +700,18 @@ export function ReferencesDrawer() {
           {/* Top Bar */}
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex items-center gap-2.5">
-              {extractMode || selectedRef ? (
+              {subView !== "gallery" || selectedRef ? (
                 <motion.button
                   whileTap={{ scale: 0.92 }}
                   transition={M3_SPRING_FAST}
                   type="button"
                   onClick={() => {
-                    if (selectedRef) setSelectedRef(null);
-                    else setExtractMode(false);
+                    if (selectedRef) {
+                      setSelectedRef(null);
+                      setEditing(false);
+                    } else {
+                      setSubView("gallery");
+                    }
                   }}
                   className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--cs-surface)] text-[var(--cs-ink-2)] transition-colors hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
                 >
@@ -346,28 +727,32 @@ export function ReferencesDrawer() {
                   <h2 className="text-[14.5px] font-semibold tracking-[-0.01em] text-[var(--cs-ink)]">
                     {selectedRef
                       ? selectedRef.title
-                      : extractMode
-                        ? "Extraer referencias desde URL"
-                        : "Biblioteca de Referencias"}
+                      : subView === "url"
+                        ? "Extraer página o secciones (Retina 2x)"
+                        : subView === "upload"
+                          ? "Subir o pegar captura"
+                          : "Biblioteca de Buen Gusto"}
                   </h2>
-                  {!extractMode && !selectedRef && (
+                  {subView === "gallery" && !selectedRef && (
                     <span className="rounded-full bg-[var(--cs-secondary-container)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--cs-on-secondary)]">
                       {references.length}
                     </span>
                   )}
                 </div>
                 <p className="text-[10.5px] text-[var(--cs-ink-3)]">
-                  {extractMode
-                    ? "Pega una URL real, elige qué secciones valen la pena y guárdalas para todos tus proyectos"
-                    : selectedRef
-                      ? `${selectedRef.sourceHostname} · ${CATEGORY_LABELS[selectedRef.category]} · ${selectedRef.tone}`
-                      : "Global (~/.riquex-canvas/references/) · Fija piezas puntuales o activa auto-inspiración"}
+                  {subView === "url"
+                    ? "Guarda la página entera (design tokens + bandas) o secciones individuales con alta fidelidad"
+                    : subView === "upload"
+                      ? "Arrastra, selecciona o pega (Ctrl+V) una captura de Mobbin, Dribbble o sitios WebGL"
+                      : selectedRef
+                        ? `${selectedRef.sourceHostname} · ${CATEGORY_LABELS[selectedRef.category]} · ${selectedRef.tone} · ${selectedRef.register}`
+                        : "Global (~/.riquex-canvas/references/) · Fija hasta 3 piezas en Modo Fiel o Inspiración"}
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-2">
-              {!extractMode && !selectedRef && (
+              {subView === "gallery" && !selectedRef && (
                 <>
                   <Tooltip
                     label={
@@ -377,8 +762,8 @@ export function ReferencesDrawer() {
                     }
                     description={
                       useCuratedReferences
-                        ? "El motor buscará patrones afines automáticamente al diseñar."
-                        : "No se usará tu biblioteca automáticamente; solo las piezas que fijes con el pin."
+                        ? "Sugiere patrones solo cuando coinciden tono, registro y categoría (sin ruido)."
+                        : "Solo usará las referencias que fijes manualmente."
                     }
                     placement="bottom"
                   >
@@ -402,7 +787,18 @@ export function ReferencesDrawer() {
                     whileTap={{ scale: 0.94 }}
                     transition={M3_SPRING_FAST}
                     type="button"
-                    onClick={() => setExtractMode(true)}
+                    onClick={() => setSubView("upload")}
+                    className="flex h-8 items-center gap-1.5 rounded-full bg-[var(--cs-surface)] px-3 text-[11.5px] font-medium text-[var(--cs-ink-2)] transition-colors hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>Captura</span>
+                  </motion.button>
+
+                  <motion.button
+                    whileTap={{ scale: 0.94 }}
+                    transition={M3_SPRING_FAST}
+                    type="button"
+                    onClick={() => setSubView("url")}
                     className="flex h-8 items-center gap-1.5 rounded-full bg-[var(--cs-primary)] px-3.5 text-[11.5px] font-semibold text-[var(--cs-on-primary)] transition-opacity hover:opacity-92"
                   >
                     <Plus className="h-3.5 w-3.5" />
@@ -426,14 +822,61 @@ export function ReferencesDrawer() {
           {/* MODE A: Single Reference Detail View */}
           {selectedRef ? (
             <div className="flex flex-1 flex-col gap-4 overflow-y-auto pr-1 md:flex-row">
-              <div className="flex flex-1 flex-col gap-3">
+              <div className="flex min-w-0 flex-1 flex-col gap-3">
                 <div className="os-squircle overflow-hidden rounded-[20px] bg-[var(--cs-surface)]">
                   <img
-                    src={apiUrl(`api/references/${encodeURIComponent(selectedRef.id)}/image`)}
+                    src={
+                      activePreviewUrl ||
+                      apiUrl(`api/references/${encodeURIComponent(selectedRef.id)}/image`)
+                    }
                     alt={selectedRef.title}
-                    className="max-h-[420px] w-full object-contain bg-[var(--cs-canvas)]"
+                    className="max-h-[430px] w-full bg-[var(--cs-canvas)] object-contain"
                   />
                 </div>
+
+                {/* Strip of Retina Section Crops for Full-Page entries */}
+                {selectedRef.sectionImagePaths && selectedRef.sectionImagePaths.length > 0 && (
+                  <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                    <button
+                      type="button"
+                      onClick={() => setActivePreviewUrl(null)}
+                      className={`os-squircle shrink-0 rounded-[12px] px-3 py-1.5 text-[10.5px] font-medium transition-colors ${
+                        !activePreviewUrl
+                          ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
+                          : "bg-[var(--cs-surface)] text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                      }`}
+                    >
+                      Overview
+                    </button>
+                    {selectedRef.sectionImagePaths.map((imgPath, idx) => {
+                      const url = sectionImageUrl(selectedRef.id, imgPath);
+                      const active = activePreviewUrl === url;
+                      return (
+                        <button
+                          key={imgPath}
+                          type="button"
+                          onClick={() => setActivePreviewUrl(url)}
+                          className={`os-squircle relative h-12 w-20 shrink-0 overflow-hidden rounded-[12px] p-0.5 transition ${
+                            active
+                              ? "bg-[var(--cs-primary)]"
+                              : "bg-[var(--cs-surface)] opacity-80 hover:opacity-100"
+                          }`}
+                        >
+                          <img
+                            src={url}
+                            alt={`Banda ${idx + 1}`}
+                            className="h-full w-full rounded-[10px] object-cover object-top"
+                          />
+                          <span className="absolute bottom-1 right-1 rounded-full bg-[var(--cs-shell)]/90 px-1.5 font-mono text-[9px] text-[var(--cs-ink)]">
+                            {String(idx + 1).padStart(2, "0")}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Metrics + Color Swatches Bar */}
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-[16px] bg-[var(--cs-surface)] px-4 py-2.5">
                   <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--cs-ink-2)]">
                     <span className="font-mono text-[var(--cs-ink)]">
@@ -444,97 +887,275 @@ export function ReferencesDrawer() {
                     {selectedRef.metrics.fontFamilies[0] && (
                       <>
                         <span>·</span>
-                        <span>{selectedRef.metrics.fontFamilies[0]}</span>
+                        <span>{selectedRef.metrics.fontFamilies.slice(0, 2).join(" + ")}</span>
                       </>
                     )}
                     <span>·</span>
                     <span>radius {selectedRef.metrics.borderRadius}</span>
+                    {selectedRef.skeletonHtmlPath && (
+                      <>
+                        <span>·</span>
+                        <span className="inline-flex items-center gap-1 text-[var(--cs-primary)]">
+                          <FileCode2 className="h-3 w-3" />
+                          skeleton
+                        </span>
+                      </>
+                    )}
                   </div>
-                  <a
-                    href={selectedRef.sourceUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="flex items-center gap-1 text-[11px] font-medium text-[var(--cs-primary)] hover:underline"
-                  >
-                    <span>Abrir sitio</span>
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
-                </div>
-              </div>
-
-              <div className="flex w-full shrink-0 flex-col gap-3 md:w-[310px]">
-                <div className="os-squircle flex flex-col gap-2.5 rounded-[20px] bg-[var(--cs-surface)] p-4">
-                  <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--cs-ink-3)]">
-                    Anatomía estructural
-                  </span>
-                  <p className="text-[12px] leading-relaxed text-[var(--cs-ink)]">
-                    {selectedRef.layoutAnatomy}
-                  </p>
+                  {selectedRef.sourceUrl && (
+                    <a
+                      href={selectedRef.sourceUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex items-center gap-1 text-[11px] font-medium text-[var(--cs-primary)] hover:underline"
+                    >
+                      <span>Abrir sitio</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
                 </div>
 
-                {selectedRef.whyItWorks.length > 0 && (
-                  <div className="os-squircle flex flex-col gap-2 rounded-[20px] bg-[var(--cs-surface)] p-4">
-                    <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--cs-ink-3)]">
-                      Por qué funciona
-                    </span>
-                    <ul className="flex flex-col gap-1.5 text-[11.5px] leading-snug text-[var(--cs-ink-2)]">
-                      {selectedRef.whyItWorks.map((w, i) => (
-                        <li key={i} className="flex gap-2">
-                          <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--cs-primary)]" />
-                          <span>{w}</span>
-                        </li>
-                      ))}
-                    </ul>
+                {swatches.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-[16px] bg-[var(--cs-surface)] px-4 py-2">
+                    {swatches.map((sw) => (
+                      <div key={sw.label} className="flex items-center gap-1.5 rounded-full bg-[var(--cs-shell)] px-2.5 py-1 text-[10.5px]">
+                        <span
+                          className="h-3 w-3 rounded-full"
+                          style={{ backgroundColor: sw.hex }}
+                        />
+                        <span className="text-[var(--cs-ink-3)]">{sw.label}</span>
+                        <code className="font-mono text-[var(--cs-ink)]">{sw.hex}</code>
+                      </div>
+                    ))}
                   </div>
                 )}
+              </div>
 
-                {selectedRef.avoidCopying.length > 0 && (
-                  <div className="os-squircle flex flex-col gap-2 rounded-[20px] bg-[var(--cs-surface)] p-4">
-                    <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--cs-ink-3)]">
-                      Qué NO copiar
+              {/* Right Sidebar: View OR Inline Edit */}
+              <div className="flex w-full shrink-0 flex-col gap-3 md:w-[330px]">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[10px]">
+                    <span className="rounded-full bg-[var(--cs-surface)] px-2.5 py-0.5 font-mono text-[var(--cs-ink-2)]">
+                      {selectedRef.curatedBy === "ai"
+                        ? "Curada por IA"
+                        : selectedRef.curatedBy === "user"
+                          ? "Manual"
+                          : "Auto"}
                     </span>
-                    <ul className="flex flex-col gap-1 text-[11px] leading-snug text-[var(--cs-ink-3)]">
-                      {selectedRef.avoidCopying.map((a, i) => (
-                        <li key={i}>• {a}</li>
-                      ))}
-                    </ul>
+                    <span className="rounded-full bg-[var(--cs-surface)] px-2.5 py-0.5 font-mono text-[var(--cs-ink-3)]">
+                      usos: {selectedRef.usageCount}
+                    </span>
                   </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={curatingId === selectedRef.id}
+                      onClick={() => void triggerAiCurate([selectedRef.id])}
+                      className="flex h-7 items-center gap-1 rounded-full bg-[var(--cs-surface)] px-2.5 text-[10.5px] font-medium text-[var(--cs-primary)] transition hover:bg-[var(--cs-surface-high)]"
+                    >
+                      {curatingId === selectedRef.id ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Wand2 className="h-3 w-3" />
+                      )}
+                      <span>Curar IA</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditing((v) => !v)}
+                      className={`flex h-7 items-center gap-1 rounded-full px-2.5 text-[10.5px] font-medium transition ${
+                        editing
+                          ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
+                          : "bg-[var(--cs-surface)] text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                      }`}
+                    >
+                      <Pencil className="h-3 w-3" />
+                      <span>{editing ? "Cancelar" : "Editar"}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {editing ? (
+                  <div className="os-squircle flex flex-col gap-2.5 rounded-[20px] bg-[var(--cs-surface)] p-4 text-[11.5px]">
+                    <input
+                      type="text"
+                      value={editTitle}
+                      onChange={(e) => setEditTitle(e.target.value)}
+                      placeholder="Título"
+                      className="h-8 rounded-full bg-[var(--cs-shell)] px-3.5 text-[var(--cs-ink)] placeholder-[var(--cs-ink-3)] outline-none"
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <CaelestiaSelect
+                        compact
+                        ariaLabel="Categoría"
+                        value={editCategory}
+                        options={CATEGORY_OPTIONS}
+                        onChange={setEditCategory}
+                      />
+                      <CaelestiaSelect
+                        compact
+                        ariaLabel="Tono"
+                        value={editTone}
+                        options={TONE_OPTIONS}
+                        onChange={setEditTone}
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <CaelestiaSelect
+                        compact
+                        ariaLabel="Registro"
+                        value={editRegister}
+                        options={REGISTER_OPTIONS}
+                        onChange={setEditRegister}
+                      />
+                      <CaelestiaSelect
+                        compact
+                        ariaLabel="Densidad"
+                        value={editDensity}
+                        options={DENSITY_OPTIONS}
+                        onChange={setEditDensity}
+                      />
+                    </div>
+                    <input
+                      type="text"
+                      value={editIndustries}
+                      onChange={(e) => setEditIndustries(e.target.value)}
+                      placeholder="Industrias (separadas por coma)"
+                      className="h-8 rounded-full bg-[var(--cs-shell)] px-3.5 text-[var(--cs-ink)] placeholder-[var(--cs-ink-3)] outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={editTags}
+                      onChange={(e) => setEditTags(e.target.value)}
+                      placeholder="Tags (separados por coma)"
+                      className="h-8 rounded-full bg-[var(--cs-shell)] px-3.5 text-[var(--cs-ink)] placeholder-[var(--cs-ink-3)] outline-none"
+                    />
+                    <textarea
+                      rows={3}
+                      value={editAnatomy}
+                      onChange={(e) => setEditAnatomy(e.target.value)}
+                      placeholder="Anatomía estructural"
+                      className="os-squircle rounded-[16px] bg-[var(--cs-shell)] p-3 text-[var(--cs-ink)] placeholder-[var(--cs-ink-3)] outline-none"
+                    />
+                    <textarea
+                      rows={2}
+                      value={editNotes}
+                      onChange={(e) => setEditNotes(e.target.value)}
+                      placeholder="Notas del curador"
+                      className="os-squircle rounded-[16px] bg-[var(--cs-shell)] p-3 text-[var(--cs-ink)] placeholder-[var(--cs-ink-3)] outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingEdit}
+                      onClick={() => void handleSaveEdit()}
+                      className="flex h-8 items-center justify-center gap-1.5 rounded-full bg-[var(--cs-primary)] font-semibold text-[var(--cs-on-primary)]"
+                    >
+                      {savingEdit ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+                      <span>Guardar cambios</span>
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="os-squircle flex flex-col gap-2 rounded-[20px] bg-[var(--cs-surface)] p-4">
+                      <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--cs-ink-3)]">
+                        Anatomía estructural
+                      </span>
+                      <p className="text-[12px] leading-relaxed text-[var(--cs-ink)]">
+                        {selectedRef.layoutAnatomy}
+                      </p>
+                      {(selectedRef.tags.length > 0 || selectedRef.industries.length > 0) && (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {selectedRef.industries.map((ind) => (
+                            <span
+                              key={`ind-${ind}`}
+                              className="rounded-full bg-[var(--cs-secondary-container)]/60 px-2 py-0.5 text-[9.5px] text-[var(--cs-on-secondary)]"
+                            >
+                              {ind}
+                            </span>
+                          ))}
+                          {selectedRef.tags.map((tag) => (
+                            <span
+                              key={`tag-${tag}`}
+                              className="rounded-full bg-[var(--cs-surface-high)] px-2 py-0.5 font-mono text-[9.5px] text-[var(--cs-ink-2)]"
+                            >
+                              #{tag}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {selectedRef.whyItWorks.length > 0 && (
+                      <div className="os-squircle flex flex-col gap-2 rounded-[20px] bg-[var(--cs-surface)] p-4">
+                        <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--cs-ink-3)]">
+                          Por qué funciona
+                        </span>
+                        <ul className="flex flex-col gap-1.5 text-[11.5px] leading-snug text-[var(--cs-ink-2)]">
+                          {selectedRef.whyItWorks.map((w, i) => (
+                            <li key={i} className="flex gap-2">
+                              <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--cs-primary)]" />
+                              <span>{w}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {selectedRef.userNotes && (
+                      <div className="os-squircle flex flex-col gap-1.5 rounded-[20px] bg-[var(--cs-surface)] p-3.5">
+                        <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--cs-ink-3)]">
+                          Notas
+                        </span>
+                        <p className="text-[11.5px] text-[var(--cs-ink-2)]">{selectedRef.userNotes}</p>
+                      </div>
+                    )}
+                  </>
                 )}
 
                 <div className="mt-auto flex items-center gap-2 pt-1">
-                  <motion.button
-                    whileTap={{ scale: 0.95 }}
-                    transition={M3_SPRING_FAST}
-                    type="button"
-                    onClick={() => {
-                      togglePinnedReference(selectedRef.id);
-                      const nowPinned = !pinnedReferenceIds.includes(selectedRef.id);
-                      showToast(
-                        nowPinned
-                          ? "Referencia fijada para tu próximo prompt"
-                          : "Referencia desfijada",
-                        "success"
-                      );
-                    }}
-                    className={`flex flex-1 items-center justify-center gap-1.5 rounded-full py-2.5 text-[12px] font-semibold transition-colors ${
-                      pinnedReferenceIds.includes(selectedRef.id)
-                        ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
-                        : "bg-[var(--cs-primary)] text-[var(--cs-on-primary)]"
-                    }`}
-                  >
-                    <Pin className="h-3.5 w-3.5" />
-                    <span>
-                      {pinnedReferenceIds.includes(selectedRef.id)
-                        ? "Fijada en el prompt"
-                        : "Fijar en el prompt"}
-                    </span>
-                  </motion.button>
+                  {pinnedReferenceIds.includes(selectedRef.id) ? (
+                    <motion.button
+                      whileTap={{ scale: 0.95 }}
+                      transition={M3_SPRING_FAST}
+                      type="button"
+                      onClick={() => {
+                        togglePinnedReference(selectedRef.id);
+                        showToast("Referencia desfijada", "info");
+                      }}
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-full bg-[var(--cs-secondary-container)] py-2.5 text-[12px] font-semibold text-[var(--cs-on-secondary)]"
+                    >
+                      <Pin className="h-3.5 w-3.5" />
+                      <span>Quitar del prompt</span>
+                    </motion.button>
+                  ) : (
+                    <>
+                      <motion.button
+                        whileTap={{ scale: 0.95 }}
+                        transition={M3_SPRING_FAST}
+                        type="button"
+                        onClick={() => pinReferenceWithMode(selectedRef.id, "faithful")}
+                        className="flex flex-1 items-center justify-center gap-1.5 rounded-full bg-[var(--cs-primary)] py-2.5 text-[11.5px] font-semibold text-[var(--cs-on-primary)]"
+                      >
+                        <Pin className="h-3.5 w-3.5" />
+                        <span>Fijar Fiel</span>
+                      </motion.button>
+                      <motion.button
+                        whileTap={{ scale: 0.95 }}
+                        transition={M3_SPRING_FAST}
+                        type="button"
+                        onClick={() => pinReferenceWithMode(selectedRef.id, "inspire")}
+                        className="flex items-center justify-center gap-1 rounded-full bg-[var(--cs-surface)] px-3.5 py-2.5 text-[11.5px] font-medium text-[var(--cs-ink)] hover:bg-[var(--cs-surface-high)]"
+                      >
+                        <span>Inspiración</span>
+                      </motion.button>
+                    </>
+                  )}
 
                   <motion.button
                     whileTap={{ scale: 0.92 }}
                     transition={M3_SPRING_FAST}
                     type="button"
-                    onClick={() => void handleDelete(selectedRef)}
+                    onClick={() => confirmDelete(selectedRef)}
                     className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--cs-surface)] text-[var(--cs-ink-2)] transition-colors hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-coral)]"
                   >
                     <Trash2 className="h-4 w-4" />
@@ -542,45 +1163,195 @@ export function ReferencesDrawer() {
                 </div>
               </div>
             </div>
-          ) : extractMode ? (
-            /* MODE B: URL Extractor View */
-            <div className="flex flex-1 flex-col gap-4 overflow-hidden">
-              <form onSubmit={handleExtractUrl} className="flex items-center gap-2">
-                <div className="flex h-11 flex-1 items-center gap-2.5 rounded-full bg-[var(--cs-surface)] px-4">
-                  <Globe className="h-4 w-4 shrink-0 text-[var(--cs-ink-2)]" />
-                  <input
-                    type="text"
-                    value={urlInput}
-                    onChange={(e) => setUrlInput(e.target.value)}
-                    placeholder="https://linear.app o cualquier sitio web…"
-                    className="w-full bg-transparent text-[13px] text-[var(--cs-ink)] placeholder-[var(--cs-ink-3)] outline-none"
-                  />
-                  {urlInput && (
-                    <button
-                      type="button"
-                      onClick={() => setUrlInput("")}
-                      className="text-[var(--cs-ink-3)] hover:text-[var(--cs-ink)]"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
+          ) : subView === "upload" ? (
+            /* MODE B1: Upload / Paste Local Screenshot */
+            <div className="flex flex-1 flex-col gap-4 overflow-y-auto pr-1 md:flex-row">
+              <div className="flex flex-1 flex-col gap-3">
+                <input
+                  ref={uploadInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => handleUploadFile(e.target.files?.[0])}
+                />
+                <div
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    handleUploadFile(e.dataTransfer.files?.[0]);
+                  }}
+                  onClick={() => uploadInputRef.current?.click()}
+                  className="os-squircle flex min-h-[280px] flex-1 cursor-pointer flex-col items-center justify-center gap-2 overflow-hidden rounded-[24px] bg-[var(--cs-surface)] p-6 text-center transition-colors hover:bg-[var(--cs-surface-high)]"
+                >
+                  {uploadDataUrl ? (
+                    <img
+                      src={uploadDataUrl}
+                      alt="Preview"
+                      className="max-h-[360px] w-full rounded-[14px] object-contain"
+                    />
+                  ) : (
+                    <>
+                      <ImagePlus className="h-8 w-8 text-[var(--cs-primary)]" />
+                      <p className="text-[13px] font-semibold text-[var(--cs-ink)]">
+                        Arrastra una imagen, haz clic o presiona Ctrl+V
+                      </p>
+                      <p className="max-w-[340px] text-[11.5px] text-[var(--cs-ink-3)]">
+                        Ideal para capturas de Mobbin, Dribbble, Awwwards o sitios WebGL que no se pueden extraer automáticamente.
+                      </p>
+                    </>
                   )}
                 </div>
-                <motion.button
-                  whileTap={{ scale: 0.95 }}
-                  transition={M3_SPRING_FAST}
-                  type="submit"
-                  disabled={extracting || !urlInput.trim()}
-                  className="flex h-11 items-center gap-2 rounded-full bg-[var(--cs-primary)] px-5 text-[12.5px] font-semibold text-[var(--cs-on-primary)] transition-opacity disabled:opacity-45"
-                >
-                  {extracting ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      <span>Analizando…</span>
-                    </>
-                  ) : (
-                    <span>Analizar secciones</span>
-                  )}
-                </motion.button>
+              </div>
+
+              <div className="os-squircle flex w-full shrink-0 flex-col gap-3 rounded-[24px] bg-[var(--cs-surface)] p-4 md:w-[320px]">
+                <span className="text-[11px] font-semibold text-[var(--cs-ink)]">
+                  Detalles de la referencia
+                </span>
+                <input
+                  type="text"
+                  value={uploadTitle}
+                  onChange={(e) => setUploadTitle(e.target.value)}
+                  placeholder="Título descriptivo…"
+                  className="h-9 rounded-full bg-[var(--cs-shell)] px-3.5 text-[12px] text-[var(--cs-ink)] placeholder-[var(--cs-ink-3)] outline-none"
+                />
+                <input
+                  type="text"
+                  value={uploadSourceUrl}
+                  onChange={(e) => setUploadSourceUrl(e.target.value)}
+                  placeholder="URL de origen (opcional)…"
+                  className="h-9 rounded-full bg-[var(--cs-shell)] px-3.5 text-[12px] text-[var(--cs-ink)] placeholder-[var(--cs-ink-3)] outline-none"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <CaelestiaSelect
+                    ariaLabel="Categoría"
+                    value={uploadCategory}
+                    options={CATEGORY_OPTIONS}
+                    onChange={setUploadCategory}
+                  />
+                  <CaelestiaSelect
+                    ariaLabel="Tono"
+                    value={uploadTone}
+                    options={TONE_OPTIONS}
+                    onChange={setUploadTone}
+                  />
+                </div>
+                <CaelestiaSelect
+                  ariaLabel="Registro"
+                  value={uploadRegister}
+                  options={REGISTER_OPTIONS}
+                  onChange={setUploadRegister}
+                />
+                <textarea
+                  rows={3}
+                  value={uploadNote}
+                  onChange={(e) => setUploadNote(e.target.value)}
+                  placeholder="¿Qué te gusta de este diseño? (opcional)"
+                  className="os-squircle rounded-[18px] bg-[var(--cs-shell)] p-3 text-[11.5px] text-[var(--cs-ink)] placeholder-[var(--cs-ink-3)] outline-none"
+                />
+                <div className="mt-auto flex flex-col gap-2">
+                  <button
+                    type="button"
+                    disabled={!uploadDataUrl || !uploadTitle.trim() || uploading}
+                    onClick={() => void handleSaveUpload(false)}
+                    className="flex h-9 items-center justify-center gap-1.5 rounded-full bg-[var(--cs-primary)] text-[12px] font-semibold text-[var(--cs-on-primary)] disabled:opacity-40"
+                  >
+                    {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Bookmark className="h-3.5 w-3.5" />}
+                    <span>Guardar captura</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!uploadDataUrl || !uploadTitle.trim() || uploading}
+                    onClick={() => void handleSaveUpload(true)}
+                    className="flex h-9 items-center justify-center gap-1.5 rounded-full bg-[var(--cs-secondary-container)] text-[11.5px] font-semibold text-[var(--cs-on-secondary)] disabled:opacity-40"
+                  >
+                    <Wand2 className="h-3.5 w-3.5" />
+                    <span>Guardar y curar con IA</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : subView === "url" ? (
+            /* MODE B2: High-Fidelity URL Extractor View */
+            <div className="flex flex-1 flex-col gap-3 overflow-hidden">
+              <form onSubmit={handleExtractUrl} className="flex flex-col gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="flex h-11 flex-1 items-center gap-2.5 rounded-full bg-[var(--cs-surface)] px-4">
+                    <Globe className="h-4 w-4 shrink-0 text-[var(--cs-ink-2)]" />
+                    <input
+                      type="text"
+                      value={urlInput}
+                      onChange={(e) => setUrlInput(e.target.value)}
+                      placeholder="https://linear.app o cualquier sitio web…"
+                      className="w-full bg-transparent text-[13px] text-[var(--cs-ink)] placeholder-[var(--cs-ink-3)] outline-none"
+                    />
+                    {urlInput && (
+                      <button
+                        type="button"
+                        onClick={() => setUrlInput("")}
+                        className="text-[var(--cs-ink-3)] hover:text-[var(--cs-ink)]"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  <Tooltip label="Opciones avanzadas (selector CSS, móvil, WebGL)" placement="bottom">
+                    <button
+                      type="button"
+                      onClick={() => setShowAdvancedExtract((v) => !v)}
+                      className={`flex h-11 w-11 items-center justify-center rounded-full transition ${
+                        showAdvancedExtract
+                          ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
+                          : "bg-[var(--cs-surface)] text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)]"
+                      }`}
+                    >
+                      <SlidersHorizontal className="h-4 w-4" />
+                    </button>
+                  </Tooltip>
+                  <motion.button
+                    whileTap={{ scale: 0.95 }}
+                    transition={M3_SPRING_FAST}
+                    type="submit"
+                    disabled={extracting || !urlInput.trim()}
+                    className="flex h-11 items-center gap-2 rounded-full bg-[var(--cs-primary)] px-5 text-[12.5px] font-semibold text-[var(--cs-on-primary)] transition-opacity disabled:opacity-45"
+                  >
+                    {extracting ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        <span>Extrayendo @2x…</span>
+                      </>
+                    ) : (
+                      <span>Analizar URL</span>
+                    )}
+                  </motion.button>
+                </div>
+
+                {showAdvancedExtract && (
+                  <div className="flex flex-wrap items-center gap-3 rounded-[18px] bg-[var(--cs-surface)] px-4 py-2.5 text-[11px] text-[var(--cs-ink-2)]">
+                    <input
+                      type="text"
+                      value={selectorInput}
+                      onChange={(e) => setSelectorInput(e.target.value)}
+                      placeholder="Selector CSS opcional (ej. #pricing, footer, section.hero)…"
+                      className="h-7 min-w-[240px] flex-1 rounded-full bg-[var(--cs-surface-high)] px-3 text-[11px] text-[var(--cs-ink)] outline-none"
+                    />
+                    <label className="flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={includeMobile}
+                        onChange={(e) => setIncludeMobile(e.target.checked)}
+                      />
+                      <span>Capturar móvil (390px)</span>
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={viewportBands}
+                        onChange={(e) => setViewportBands(e.target.checked)}
+                      />
+                      <span>Modo WebGL (bandas)</span>
+                    </label>
+                  </div>
+                )}
               </form>
 
               <div className="flex-1 overflow-y-auto pr-1">
@@ -588,89 +1359,214 @@ export function ReferencesDrawer() {
                   <div className="os-squircle flex h-full min-h-[260px] flex-col items-center justify-center gap-2 rounded-[24px] bg-[var(--cs-surface)] p-8 text-center">
                     <Globe className="h-7 w-7 text-[var(--cs-primary)]" />
                     <p className="text-[13px] font-semibold text-[var(--cs-ink)]">
-                      Extrae bloques reales con Playwright
+                      Extracción de alta fidelidad (Retina 2x + Design Tokens + Blueprint)
                     </p>
-                    <p className="max-w-[420px] text-[11.5px] leading-relaxed text-[var(--cs-ink-3)]">
-                      Pega una URL de Minimal Gallery, Godly, Land-book o cualquier landing HTML/CSS.
-                      Detectaremos sus secciones y recortaremos cada una para que guardes solo las mejores.
+                    <p className="max-w-[460px] text-[11.5px] leading-relaxed text-[var(--cs-ink-3)]">
+                      Pega cualquier URL. Podrás guardar la <strong>página entera</strong> en 1 clic (con todas sus bandas Retina y design tokens) o elegir secciones individuales editando categoría y tono antes de guardar.
                     </p>
                   </div>
                 )}
 
                 {extraction && (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    {extraction.sections.map((sec) => {
-                      const isSaved = Boolean(savedSectionIds[sec.sectionId]);
-                      const isSaving = Boolean(savingSectionIds[sec.sectionId]);
-                      return (
-                        <div
-                          key={sec.sectionId}
-                          className="os-squircle flex flex-col overflow-hidden rounded-[20px] bg-[var(--cs-surface)]"
-                        >
-                          <div className="relative aspect-[16/10] w-full overflow-hidden bg-[var(--cs-canvas)]">
-                            <img
-                              src={stagingImageUrl(extraction.extractionId, sec.desktopImagePath)}
-                              alt={sec.suggestedTitle}
-                              className="h-full w-full object-cover object-top"
-                            />
-                            <span className="absolute left-2.5 top-2.5 rounded-full bg-[var(--cs-shell)]/90 px-2.5 py-0.5 font-mono text-[10px] font-medium text-[var(--cs-ink)]">
-                              {CATEGORY_LABELS[sec.suggestedCategory]} · {sec.bbox.width}×{sec.bbox.height}
-                            </span>
-                          </div>
-                          <div className="flex flex-1 flex-col gap-2.5 p-3.5">
-                            <div>
-                              <p className="truncate text-[12.5px] font-semibold text-[var(--cs-ink)]">
-                                {sec.suggestedTitle}
-                              </p>
-                              <p className="mt-0.5 truncate font-mono text-[10px] text-[var(--cs-ink-3)]">
-                                {sec.metrics.layoutType} · {sec.metrics.fontFamilies[0] || "sans"} · {sec.metrics.backgroundColor || "auto"}
-                              </p>
-                            </div>
-                            <input
-                              type="text"
-                              value={sectionNotes[sec.sectionId] || ""}
-                              onChange={(e) =>
-                                setSectionNotes((prev) => ({
-                                  ...prev,
-                                  [sec.sectionId]: e.target.value
-                                }))
-                              }
-                              placeholder="Nota opcional (qué te gustó de este bloque)…"
-                              className="h-8 w-full rounded-full bg-[var(--cs-surface-high)] px-3 text-[11px] text-[var(--cs-ink)] placeholder-[var(--cs-ink-3)] outline-none"
-                            />
-                            <motion.button
-                              whileTap={{ scale: 0.96 }}
-                              transition={M3_SPRING_FAST}
-                              type="button"
-                              disabled={isSaved || isSaving}
-                              onClick={() => void handleQuickSaveSection(sec)}
-                              className={`flex h-8 items-center justify-center gap-1.5 rounded-full text-[11.5px] font-semibold transition-colors ${
-                                isSaved
-                                  ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
-                                  : "bg-[var(--cs-primary)] text-[var(--cs-on-primary)] hover:opacity-92"
-                              }`}
-                            >
-                              {isSaved ? (
-                                <>
-                                  <Check className="h-3.5 w-3.5" />
-                                  <span>Guardada</span>
-                                </>
-                              ) : isSaving ? (
-                                <>
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                  <span>Guardando…</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Bookmark className="h-3.5 w-3.5" />
-                                  <span>Guardar en biblioteca</span>
-                                </>
-                              )}
-                            </motion.button>
-                          </div>
+                  <div className="flex flex-col gap-4">
+                    {/* Featured Full-Page Card */}
+                    <div className="os-squircle flex flex-col gap-3 rounded-[22px] bg-[var(--cs-surface)] p-4 md:flex-row">
+                      {extraction.fullPageImagePath && (
+                        <div className="h-44 w-full shrink-0 overflow-hidden rounded-[14px] bg-[var(--cs-canvas)] md:w-56">
+                          <img
+                            src={stagingImageUrl(
+                              extraction.extractionId,
+                              extraction.fullPageImagePath
+                            )}
+                            alt="Full page preview"
+                            className="h-full w-full object-cover object-top"
+                          />
                         </div>
-                      );
-                    })}
+                      )}
+                      <div className="flex min-w-0 flex-1 flex-col gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="rounded-full bg-[var(--cs-primary)] px-2.5 py-0.5 text-[10px] font-semibold text-[var(--cs-on-primary)]">
+                            Página completa
+                          </span>
+                          <span className="font-mono text-[10.5px] text-[var(--cs-ink-2)]">
+                            {extraction.sections.length} bandas · {extraction.paletteSummary.tone} ·{" "}
+                            {extraction.fontFamilies.slice(0, 2).join(" + ") || "Sans"}
+                          </span>
+                          {extraction.googleFontsUrls.length > 0 && (
+                            <span className="rounded-full bg-[var(--cs-secondary-container)] px-2 py-0.5 text-[9.5px] font-medium text-[var(--cs-on-secondary)]">
+                              Google Fonts detectadas
+                            </span>
+                          )}
+                        </div>
+                        <input
+                          type="text"
+                          value={fullPageTitle}
+                          onChange={(e) => setFullPageTitle(e.target.value)}
+                          className="h-8 rounded-full bg-[var(--cs-surface-high)] px-3 text-[12px] font-medium text-[var(--cs-ink)] outline-none"
+                        />
+                        <input
+                          type="text"
+                          value={fullPageNote}
+                          onChange={(e) => setFullPageNote(e.target.value)}
+                          placeholder="Nota opcional sobre el sistema visual de la página…"
+                          className="h-8 rounded-full bg-[var(--cs-surface-high)] px-3 text-[11px] text-[var(--cs-ink)] placeholder-[var(--cs-ink-3)] outline-none"
+                        />
+                        <div className="mt-auto flex flex-wrap items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={savingFullPage || savedFullPage}
+                            onClick={() => void handleSaveFullPage(false)}
+                            className={`flex h-8 items-center gap-1.5 rounded-full px-3.5 text-[11.5px] font-semibold transition ${
+                              savedFullPage
+                                ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
+                                : "bg-[var(--cs-primary)] text-[var(--cs-on-primary)]"
+                            }`}
+                          >
+                            {savedFullPage ? (
+                              <>
+                                <Check className="h-3.5 w-3.5" />
+                                <span>Página guardada</span>
+                              </>
+                            ) : savingFullPage ? (
+                              <>
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                <span>Guardando…</span>
+                              </>
+                            ) : (
+                              <>
+                                <Bookmark className="h-3.5 w-3.5" />
+                                <span>Guardar página completa</span>
+                              </>
+                            )}
+                          </button>
+                          {!savedFullPage && (
+                            <button
+                              type="button"
+                              disabled={savingFullPage}
+                              onClick={() => void handleSaveFullPage(true)}
+                              className="flex h-8 items-center gap-1.5 rounded-full bg-[var(--cs-secondary-container)] px-3.5 text-[11.5px] font-semibold text-[var(--cs-on-secondary)]"
+                            >
+                              <Wand2 className="h-3.5 w-3.5" />
+                              <span>Guardar + Curar IA</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Individual Section Cards */}
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      {extraction.sections.map((sec) => {
+                        const isSaved = Boolean(savedSectionIds[sec.sectionId]);
+                        const isSaving = Boolean(savingSectionIds[sec.sectionId]);
+                        const draft = sectionDrafts[sec.sectionId] ?? {
+                          title: `${extraction.hostname} — ${sec.suggestedTitle}`,
+                          category: sec.suggestedCategory,
+                          tone: sec.sectionTone ?? extraction.paletteSummary.tone,
+                          note: ""
+                        };
+                        const patchDraft = (patch: Partial<SectionDraftOverrides>) =>
+                          setSectionDrafts((prev) => ({
+                            ...prev,
+                            [sec.sectionId]: { ...draft, ...patch }
+                          }));
+
+                        return (
+                          <div
+                            key={sec.sectionId}
+                            className="os-squircle flex flex-col overflow-hidden rounded-[20px] bg-[var(--cs-surface)]"
+                          >
+                            <div className="relative aspect-[16/10] w-full overflow-hidden bg-[var(--cs-canvas)]">
+                              <img
+                                src={stagingImageUrl(extraction.extractionId, sec.desktopImagePath)}
+                                alt={draft.title}
+                                className="h-full w-full object-cover object-top"
+                              />
+                              <span className="absolute left-2.5 top-2.5 rounded-full bg-[var(--cs-shell)]/90 px-2.5 py-0.5 font-mono text-[10px] font-medium text-[var(--cs-ink)]">
+                                {sec.bbox.width}×{sec.bbox.height}
+                                {sec.metrics.truncated ? " (recortada)" : ""}
+                              </span>
+                            </div>
+                            <div className="flex flex-1 flex-col gap-2 p-3.5">
+                              <input
+                                type="text"
+                                value={draft.title}
+                                onChange={(e) => patchDraft({ title: e.target.value })}
+                                className="h-7 w-full rounded-full bg-[var(--cs-shell)] px-3 text-[11.5px] font-semibold text-[var(--cs-ink)] outline-none"
+                              />
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <CaelestiaSelect
+                                  compact
+                                  ariaLabel="Categoría de sección"
+                                  value={draft.category}
+                                  options={SECTION_CATEGORY_OPTIONS}
+                                  onChange={(cat) => patchDraft({ category: cat })}
+                                />
+                                <CaelestiaSelect
+                                  compact
+                                  ariaLabel="Tono de sección"
+                                  value={draft.tone}
+                                  options={TONE_OPTIONS}
+                                  onChange={(t) => patchDraft({ tone: t })}
+                                />
+                              </div>
+                              <p className="truncate font-mono text-[9.5px] text-[var(--cs-ink-3)]">
+                                {sec.metrics.layoutType} · {sec.metrics.fontFamilies[0] || "sans"} ·
+                                H:{sec.metrics.headingPx ?? "?"}px · {sec.metrics.backgroundColor || "auto"}
+                              </p>
+                              <input
+                                type="text"
+                                value={draft.note}
+                                onChange={(e) => patchDraft({ note: e.target.value })}
+                                placeholder="Nota opcional (qué te gustó)…"
+                                className="h-7 w-full rounded-full bg-[var(--cs-shell)] px-3 text-[10.5px] text-[var(--cs-ink)] placeholder-[var(--cs-ink-3)] outline-none"
+                              />
+                              <div className="mt-auto flex items-center gap-1.5 pt-1">
+                                <motion.button
+                                  whileTap={{ scale: 0.96 }}
+                                  transition={M3_SPRING_FAST}
+                                  type="button"
+                                  disabled={isSaved || isSaving}
+                                  onClick={() => void handleSaveSection(sec, false)}
+                                  className={`flex h-8 flex-1 items-center justify-center gap-1.5 rounded-full text-[11px] font-semibold transition-colors ${
+                                    isSaved
+                                      ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
+                                      : "bg-[var(--cs-primary)] text-[var(--cs-on-primary)] hover:opacity-92"
+                                  }`}
+                                >
+                                  {isSaved ? (
+                                    <>
+                                      <Check className="h-3.5 w-3.5" />
+                                      <span>Guardada</span>
+                                    </>
+                                  ) : isSaving ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <>
+                                      <Bookmark className="h-3.5 w-3.5" />
+                                      <span>Guardar</span>
+                                    </>
+                                  )}
+                                </motion.button>
+                                {!isSaved && (
+                                  <Tooltip label="Guardar y curar dirección de arte con IA" placement="top">
+                                    <button
+                                      type="button"
+                                      disabled={isSaving}
+                                      onClick={() => void handleSaveSection(sec, true)}
+                                      className="flex h-8 items-center gap-1 rounded-full bg-[var(--cs-secondary-container)] px-3 text-[11px] font-semibold text-[var(--cs-on-secondary)]"
+                                    >
+                                      <Wand2 className="h-3 w-3" />
+                                      <span>+ IA</span>
+                                    </button>
+                                  </Tooltip>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
               </div>
@@ -678,7 +1574,7 @@ export function ReferencesDrawer() {
           ) : (
             /* MODE C: Main Curated Gallery View */
             <div className="flex flex-1 flex-col gap-4 overflow-hidden md:flex-row">
-              {/* Left Category Sidebar (M3 Expressive Segmented Stack) */}
+              {/* Left Category Sidebar */}
               <div className="flex w-full shrink-0 flex-col gap-2.5 md:w-[226px]">
                 <div className="flex h-10 items-center gap-2 rounded-full bg-[var(--cs-surface)] px-3.5">
                   <Search className="h-3.5 w-3.5 shrink-0 text-[var(--cs-ink-2)]" />
@@ -791,7 +1687,8 @@ export function ReferencesDrawer() {
                     </span>
                     {pinnedReferenceIds.length > 0 && (
                       <span className="rounded-full bg-[var(--cs-secondary-container)] px-2 py-0.5 text-[10px] font-medium text-[var(--cs-on-secondary)]">
-                        {pinnedReferenceIds.length} fijada{pinnedReferenceIds.length > 1 ? "s" : ""} para el prompt
+                        {pinnedReferenceIds.length}/3 fijada
+                        {pinnedReferenceIds.length > 1 ? "s" : ""}
                       </span>
                     )}
                   </div>
@@ -816,13 +1713,13 @@ export function ReferencesDrawer() {
                       </p>
                       <p className="max-w-[360px] text-[11.5px] text-[var(--cs-ink-3)]">
                         {references.length === 0
-                          ? "Extrae secciones desde cualquier URL o pídemelo en el chat para construir tu catálogo de buen diseño."
+                          ? "Extrae páginas completas o secciones desde una URL, o sube capturas locales para construir tu catálogo."
                           : "Prueba cambiando la categoría, el tono o el texto de búsqueda."}
                       </p>
                       {references.length === 0 && (
                         <button
                           type="button"
-                          onClick={() => setExtractMode(true)}
+                          onClick={() => setSubView("url")}
                           className="mt-1 rounded-full bg-[var(--cs-primary)] px-4 py-1.5 text-[11.5px] font-semibold text-[var(--cs-on-primary)]"
                         >
                           + Extraer primera URL
@@ -849,13 +1746,18 @@ export function ReferencesDrawer() {
                                 loading="lazy"
                                 className="h-full w-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.02]"
                               />
-                              <div className="absolute left-2.5 top-2.5 flex items-center gap-1.5">
+                              <div className="absolute left-2.5 top-2.5 flex flex-wrap items-center gap-1.5">
                                 <span className="rounded-full bg-[var(--cs-shell)]/90 px-2.5 py-0.5 text-[10px] font-semibold text-[var(--cs-ink)]">
                                   {CATEGORY_LABELS[ref.category]}
                                 </span>
                                 <span className="rounded-full bg-[var(--cs-shell)]/80 px-2 py-0.5 font-mono text-[9.5px] text-[var(--cs-ink-2)]">
                                   {ref.sourceHostname}
                                 </span>
+                                {ref.sectionImagePaths && ref.sectionImagePaths.length > 0 && (
+                                  <span className="rounded-full bg-[var(--cs-primary)]/90 px-2 py-0.5 font-mono text-[9px] font-semibold text-[var(--cs-on-primary)]">
+                                    {ref.sectionImagePaths.length} bandas
+                                  </span>
+                                )}
                               </div>
                             </button>
 
@@ -879,13 +1781,19 @@ export function ReferencesDrawer() {
                                   transition={M3_SPRING_FAST}
                                   type="button"
                                   onClick={() => {
-                                    togglePinnedReference(ref.id);
-                                    showToast(
-                                      isPinned
-                                        ? "Referencia quitada del prompt"
-                                        : "Fijada para inspirar tu próximo diseño",
-                                      "info"
-                                    );
+                                    if (isPinned) {
+                                      togglePinnedReference(ref.id);
+                                      showToast("Referencia quitada del prompt", "info");
+                                    } else {
+                                      if (pinnedReferenceIds.length >= 3) {
+                                        showToast(
+                                          "Máximo 3 referencias fijadas (se reemplazó la más antigua)",
+                                          "info"
+                                        );
+                                      }
+                                      togglePinnedReference(ref.id);
+                                      showToast("Fijada para tu próximo diseño", "success");
+                                    }
                                   }}
                                   className={`flex h-7 items-center gap-1.5 rounded-full px-3 text-[11px] font-medium transition-colors ${
                                     isPinned
@@ -907,7 +1815,7 @@ export function ReferencesDrawer() {
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => void handleDelete(ref)}
+                                    onClick={() => confirmDelete(ref)}
                                     className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--cs-ink-3)] transition-colors hover:bg-[var(--cs-surface-highest)] hover:text-[var(--cs-coral)]"
                                   >
                                     <Trash2 className="h-3.5 w-3.5" />

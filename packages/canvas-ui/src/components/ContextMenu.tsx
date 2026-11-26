@@ -2,7 +2,9 @@ import { useEffect, useRef } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { useReactFlow } from "@xyflow/react";
 import {
+  BookmarkPlus,
   Code2,
+  Compass,
   Copy,
   Crosshair,
   Download,
@@ -14,12 +16,20 @@ import {
   Play,
   Plus,
   RefreshCw,
+  ScanEye,
+  ScanSearch,
+  ShieldCheck,
   Smartphone,
   Tablet,
   Trash2
 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
-import { VIEWPORT_DIMENSIONS, type PrototypeMeta, type ViewportPreset } from "@riquex/shared";
+import {
+  VIEWPORT_DIMENSIONS,
+  type ImpeccableCommand,
+  type PrototypeMeta,
+  type ViewportPreset
+} from "@riquex/shared";
 import { useCanvasStore } from "../store/canvasStore";
 import { apiFetch } from "../lib/api";
 import { M3_SPRING_FAST } from "../lib/motion";
@@ -38,6 +48,9 @@ export function ContextMenu({ onNewPrototypeAt }: ContextMenuProps) {
   const {
     contextMenu,
     prototypes,
+    activeConversationId,
+    pinnedReferenceIds,
+    prototypeReferenceMap,
     setContextMenu,
     setMode,
     setDraftComment,
@@ -51,6 +64,9 @@ export function ContextMenu({ onNewPrototypeAt }: ContextMenuProps) {
     useShallow((s) => ({
       contextMenu: s.contextMenu,
       prototypes: s.prototypes,
+      activeConversationId: s.activeConversationId,
+      pinnedReferenceIds: s.pinnedReferenceIds,
+      prototypeReferenceMap: s.prototypeReferenceMap,
       setContextMenu: s.setContextMenu,
       setMode: s.setMode,
       setDraftComment: s.setDraftComment,
@@ -83,8 +99,8 @@ export function ContextMenu({ onNewPrototypeAt }: ContextMenuProps) {
   const isAnyGenerating = prototypes.some((p) => p.generationStatus === "generating");
   if (!contextMenu || isAnyGenerating) return <AnimatePresence />;
 
-  const menuWidth = 244;
-  const menuHeight = contextMenu.kind === "node" ? 404 : 148;
+  const menuWidth = 256;
+  const menuHeight = contextMenu.kind === "node" ? 536 : 148;
   const left = Math.max(10, Math.min(contextMenu.screenX, window.innerWidth - menuWidth - 10));
   const top = Math.max(10, Math.min(contextMenu.screenY, window.innerHeight - menuHeight - 10));
 
@@ -224,6 +240,84 @@ export function ContextMenu({ onNewPrototypeAt }: ContextMenuProps) {
     });
   };
 
+  const saveToLibrary = async () => {
+    close();
+    showToast(`Capturando "${proto.title}" para tu Biblioteca…`, "info");
+    try {
+      const res = await apiFetch(`api/references/from-prototype/${encodeURIComponent(proto.id)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: proto.title })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.ok) {
+        showToast(`"${proto.title}" guardado en tu Biblioteca`, "success");
+      } else {
+        showToast(data?.error || "No se pudo guardar en la Biblioteca.", "error");
+      }
+    } catch {
+      showToast("Error al guardar frame en la Biblioteca.", "error");
+    }
+  };
+
+  const linkedReferenceId = prototypeReferenceMap[proto.id] ?? pinnedReferenceIds[0] ?? null;
+
+  const verifyFidelity = async () => {
+    if (!linkedReferenceId) {
+      close();
+      showToast("Fija primero una referencia en la Biblioteca para comparar fidelidad.", "warn");
+      return;
+    }
+    close();
+    showToast("Capturando frame y comparando 1-a-1 contra la referencia…", "info");
+    try {
+      const res = await apiFetch(`api/prototypes/${encodeURIComponent(proto.id)}/verify-fidelity`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          referenceId: linkedReferenceId,
+          conversationId: proto.linkedConversationId ?? activeConversationId
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.dispatched) {
+        showToast("Comparativa visual enviada a Antigravity para ajuste fino", "success");
+      } else {
+        showToast(data?.reason || "No se pudo iniciar la verificación de fidelidad.", "warn");
+      }
+    } catch {
+      showToast("Error de red al verificar fidelidad.", "error");
+    }
+  };
+
+  const runImpeccable = async (command: ImpeccableCommand, label: string) => {
+    const convId = proto.linkedConversationId ?? activeConversationId;
+    if (!convId) {
+      close();
+      showToast("Vincula primero este frame al chat para ejecutar Impeccable.", "warn");
+      return;
+    }
+    close();
+    showToast(`Impeccable: ${label} enviado a Antigravity`, "success");
+    try {
+      const res = await apiFetch("api/impeccable/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          command,
+          prototypeId: proto.id,
+          conversationId: convId
+        })
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        showToast(data?.reason || "No se pudo ejecutar Impeccable.", "warn");
+      }
+    } catch {
+      showToast("Error de red al ejecutar Impeccable.", "error");
+    }
+  };
+
   const remove = () => {
     close();
     useCanvasStore.getState().setDialog({
@@ -255,6 +349,74 @@ export function ContextMenu({ onNewPrototypeAt }: ContextMenuProps) {
         className="os-squircle fixed z-50 overflow-hidden rounded-[28px] bg-[var(--cs-shell)] p-2 text-[12px] text-[var(--cs-ink)]"
       >
         <div className="os-squircle flex flex-col gap-0.5 rounded-[20px] bg-[var(--cs-surface)] p-1.5">
+          {/* Resolution first */}
+          <div className="mb-1 os-squircle rounded-[16px] bg-[var(--cs-shell)] p-1.5">
+            <div className="mb-1 flex items-center justify-between px-1.5 text-[9.5px] font-medium text-[var(--cs-ink-3)]">
+              <span>Resolución</span>
+              <span className="font-mono tabular-nums">
+                {proto.width}×{proto.height}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              {(
+                [
+                  { id: "desktop", label: "Desktop", px: "1200px", icon: Monitor },
+                  { id: "tablet", label: "Tablet", px: "768px", icon: Tablet },
+                  { id: "mobile", label: "Mobile", px: "390px", icon: Smartphone }
+                ] as const
+              ).map(({ id, label, px, icon: Icon }) => {
+                const active = proto.viewport === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setViewport(id)}
+                    className={`os-squircle flex flex-col items-center justify-center gap-0.5 rounded-[12px] py-2 transition ${
+                      active
+                        ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
+                        : "bg-[var(--cs-surface)]/65 text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                    }`}
+                  >
+                    <Icon
+                      className={`h-3.5 w-3.5 ${
+                        active ? "text-[var(--cs-primary)]" : "text-[var(--cs-ink-3)]"
+                      }`}
+                    />
+                    <span className="mt-0.5 text-[10.5px] font-medium leading-tight">{label}</span>
+                    <span className="font-mono text-[9px] tabular-nums opacity-70">{px}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Impeccable Evaluation: Audit, Critique & AI Slop Detection */}
+          <div className="mb-1 os-squircle rounded-[16px] bg-[var(--cs-shell)] p-1.5">
+            <div className="mb-1 flex items-center justify-between px-1.5 text-[9.5px] font-medium text-[var(--cs-ink-3)]">
+              <span>Impeccable</span>
+              <span className="font-mono opacity-80">Evaluar</span>
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              {(
+                [
+                  { id: "audit", label: "Auditar", icon: ShieldCheck },
+                  { id: "critique", label: "Criticar", icon: Compass },
+                  { id: "fix-slop", label: "AI Slop", icon: ScanSearch }
+                ] as const
+              ).map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => void runImpeccable(id, label)}
+                  className="os-squircle flex flex-col items-center justify-center gap-1 rounded-[12px] bg-[var(--cs-surface)]/65 py-2 text-[var(--cs-ink-2)] transition hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                >
+                  <Icon className="h-3.5 w-3.5 text-[var(--cs-primary)]" />
+                  <span className="text-[10.5px] font-medium leading-tight">{label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
           {proto.interactive !== false && (
             <button
               type="button"
@@ -281,45 +443,17 @@ export function ContextMenu({ onNewPrototypeAt }: ContextMenuProps) {
             <span>Comentar elemento</span>
           </button>
 
-          <div className="my-1.5 os-squircle rounded-[16px] bg-[var(--cs-shell)] p-1.5">
-            <div className="mb-1 flex items-center justify-between px-1.5 text-[9.5px] font-medium text-[var(--cs-ink-3)]">
-              <span>Resolución</span>
-              <span className="font-mono tabular-nums">
-                {proto.width}×{proto.height}
-              </span>
-            </div>
-            <div className="grid grid-cols-3 gap-1">
-              {(
-                [
-                  { id: "desktop", label: "Desktop", px: "1200px", icon: Monitor },
-                  { id: "tablet", label: "Tablet", px: "768px", icon: Tablet },
-                  { id: "mobile", label: "Mobile", px: "390px", icon: Smartphone }
-                ] as const
-              ).map(({ id, label, px, icon: Icon }) => {
-                const active = proto.viewport === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setViewport(id)}
-                    className={`os-squircle flex flex-col items-center justify-center gap-0.5 rounded-[12px] py-2 transition ${
-                      active
-                        ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)] ring-1 ring-[var(--cs-primary)]/45"
-                        : "bg-[var(--cs-surface)]/65 text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
-                    }`}
-                  >
-                    <Icon
-                      className={`h-3.5 w-3.5 ${
-                        active ? "text-[var(--cs-primary)]" : "text-[var(--cs-ink-3)]"
-                      }`}
-                    />
-                    <span className="mt-0.5 text-[10.5px] font-medium leading-tight">{label}</span>
-                    <span className="font-mono text-[9px] tabular-nums opacity-70">{px}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          <button type="button" onClick={() => void saveToLibrary()} className={ITEM_CLASS}>
+            <BookmarkPlus className="h-3.5 w-3.5 text-[var(--cs-primary)]" />
+            <span>Guardar en Biblioteca</span>
+          </button>
+
+          {linkedReferenceId && (
+            <button type="button" onClick={() => void verifyFidelity()} className={ITEM_CLASS}>
+              <ScanEye className="h-3.5 w-3.5 text-[var(--cs-primary)]" />
+              <span>Ajustar fidelidad (1-a-1)</span>
+            </button>
+          )}
 
           <button type="button" onClick={rename} className={ITEM_CLASS}>
             <Pencil className="h-3.5 w-3.5 text-[var(--cs-ink-2)]" />

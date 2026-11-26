@@ -5,9 +5,11 @@ import { fileURLToPath } from "node:url";
 import {
   CanvasComment,
   CuratedReferenceMatch,
+  DesignReferenceEntry,
   IMPECCABLE_COMMANDS,
   ImpeccableRunInput,
-  PrototypeMeta
+  PrototypeMeta,
+  ReferenceMode
 } from "@riquex/shared";
 import { CanvasStore } from "./store.js";
 
@@ -32,19 +34,81 @@ function resolveImpeccableRoot(): string {
   return candidates[0].replace(/\\/g, "/");
 }
 
-function formatCuratedReferencesBlock(refs: CuratedReferenceMatch[]): string[] {
+function formatMetricsCompact(ref: CuratedReferenceMatch): string | null {
+  const m = ref.metrics;
+  if (!m) return null;
+  const parts: string[] = [];
+  if (m.fontFamilies.length > 0) parts.push(`Fuentes: ${m.fontFamilies.slice(0, 3).join(", ")}`);
+  if (m.headingPx || m.bodyPx) {
+    parts.push(
+      `Escala: H ${m.headingPx ?? "?"}px${m.headingWeight ? `/${m.headingWeight}` : ""}${m.headingLetterSpacing ? ` ls:${m.headingLetterSpacing}` : ""} · Body ${m.bodyPx ?? "?"}px`
+    );
+  }
+  if (m.backgroundColor || m.textColor || m.accentColor) {
+    parts.push(
+      `Colores: bg ${m.backgroundColor || "auto"} · ink ${m.textColor || "auto"}${m.mutedTextColor ? ` · muted ${m.mutedTextColor}` : ""}${m.accentColor ? ` · accent ${m.accentColor}` : ""}${m.borderColor ? ` · border ${m.borderColor}` : ""}`
+    );
+  }
+  if (m.layoutType) {
+    parts.push(
+      `Layout: ${m.layoutType}${m.gridColumns ? ` (${m.gridColumns})` : ""}${m.gap ? ` gap:${m.gap}` : ""} · padY:${m.paddingY}px · maxW:${m.maxWidth} · radius:${m.borderRadius}`
+    );
+  }
+  return parts.length > 0 ? parts.join(" | ") : null;
+}
+
+function formatCuratedReferencesBlock(
+  refs: CuratedReferenceMatch[],
+  mode: ReferenceMode = "inspire"
+): string[] {
   if (!refs || refs.length === 0) return [];
+  const isFaithful = mode === "faithful";
+
   return [
     ``,
-    `## Referencias de tu Biblioteca (${refs.length})`,
-    `Usa estas referencias como inspiración estructural (ritmo, proporciones y jerarquía; sin copiar marca ni copy literal):`,
-    ...refs.flatMap((ref, idx) => [
-      `${idx + 1}. **${ref.title}** (\`${ref.category}\` · ${ref.sourceHostname} · ${ref.tone}/${ref.density})`,
-      `   - Anatomía: ${ref.layoutAnatomy}`,
-      ...(ref.whyItWorks.length > 0 ? [`   - Por qué funciona: ${ref.whyItWorks.join(" | ")}`] : []),
-      ...(ref.avoidCopying.length > 0 ? [`   - Evitar copiar: ${ref.avoidCopying.join(" | ")}`] : []),
-      `   - Captura (opcional read_file): ${ref.desktopImagePath}`
-    ])
+    isFaithful
+      ? `## Referencias Fijadas — MODO FIEL (${refs.length})`
+      : `## Referencias de tu Biblioteca — Inspiración (${refs.length})`,
+    isFaithful
+      ? `INSTRUCCIÓN DE ALTA FIDELIDAD: Lee OBLIGATORIAMENTE todas las capturas listadas abajo con \`read_file\` en paralelo antes de escribir código. Reproduce con máxima fidelidad la composición, proporciones, escala tipográfica, Google Fonts, paleta, espaciado, bordes/hairlines y estructura (adapta texto/marca solo si el usuario pidió otro tema).`
+      : `Usa estas referencias como inspiración estructural (ritmo, proporciones y jerarquía; sin copiar marca ni copy literal):`,
+    ...refs.flatMap((ref, idx) => {
+      const tokensLine = formatMetricsCompact(ref);
+      const googleFonts = ref.metrics?.googleFontsUrls ?? [];
+      const sectionImages = (ref.sectionImagePaths ?? []).slice(0, 6);
+      const lines: string[] = [
+        `${idx + 1}. **${ref.title}** (\`${ref.category}\` · ${ref.sourceHostname} · ${ref.tone}/${ref.density})`,
+        `   - Anatomía: ${ref.layoutAnatomy}`
+      ];
+      if (tokensLine) lines.push(`   - Tokens reales: ${tokensLine}`);
+      if (googleFonts.length > 0) {
+        lines.push(`   - Google Fonts (cargar en <head>): ${googleFonts.slice(0, 2).join(" | ")}`);
+      }
+      if (ref.whyItWorks.length > 0) {
+        lines.push(`   - Por qué funciona: ${ref.whyItWorks.join(" | ")}`);
+      }
+      if (!isFaithful && ref.avoidCopying.length > 0) {
+        lines.push(`   - Evitar copiar: ${ref.avoidCopying.join(" | ")}`);
+      }
+      lines.push(
+        isFaithful
+          ? `   - Captura principal (LEER con read_file): ${ref.desktopImagePath}`
+          : `   - Captura (${ref.curatedBy === "auto" ? "recomendado read_file" : "opcional read_file"}): ${ref.desktopImagePath}`
+      );
+      if (isFaithful && sectionImages.length > 0) {
+        lines.push(
+          `   - Recortes Retina por sección (LEER con read_file en paralelo para detalle fiel):`,
+          ...sectionImages.map((img, i) => `     - Banda ${i + 1}: ${img}`)
+        );
+      }
+      if (isFaithful && ref.designTokensPath) {
+        lines.push(`   - Design Tokens completos (leer con read_file): ${ref.designTokensPath}`);
+      }
+      if (isFaithful && ref.skeletonHtmlPath) {
+        lines.push(`   - Blueprint estructural (leer con read_file): ${ref.skeletonHtmlPath}`);
+      }
+      return lines;
+    })
   ];
 }
 
@@ -320,6 +384,7 @@ export class AntigravityDispatcher {
       targetPrototypes?: PrototypeMeta[];
       attachments?: Array<{ name: string; filePath: string }>;
       curatedReferences?: CuratedReferenceMatch[];
+      referenceMode?: ReferenceMode;
     }
   ): Promise<DispatchResult> {
     const startingNewConversation = !conversationId;
@@ -342,6 +407,9 @@ export class AntigravityDispatcher {
     const activeProto = targetProto ?? selectedProto;
     const attachments = options?.attachments ?? [];
     const curatedReferences = options?.curatedReferences ?? [];
+    const referenceMode: ReferenceMode = options?.referenceMode ?? "inspire";
+    const hasFaithfulFullPage =
+      referenceMode === "faithful" && curatedReferences.some((r) => r.category === "full-page");
     const filePath = activeProto
       ? this.store.prototypeHtmlPath(activeProto.id).replace(/\\/g, "/")
       : null;
@@ -389,7 +457,7 @@ export class AntigravityDispatcher {
         : []),
       ``,
       promptText,
-      ...formatCuratedReferencesBlock(curatedReferences),
+      ...formatCuratedReferencesBlock(curatedReferences, referenceMode),
       ``,
       isMulti
         ? `Genera los ${targets.length} frames en paralelo (lanza un subagente \`self\` por cada frame en paralelo con \`invoke_subagent\`, o escribe todos los HTML en paralelo con \`write_file\`, Overwrite: true). Cada archivo es un HTML autocontenido (Tailwind v4 + Lucide + Chart.js locales inyectados automáticamente); cada loader del canvas desaparecerá al guardarse su archivo.`
@@ -398,7 +466,11 @@ export class AntigravityDispatcher {
               targetProto.interactive === false
                 ? " Frame no interactivo: no hace falta JS interactivo, enfócate en el diseño visual completo de la página."
                 : ""
-            } Mantén la v1 limpia y concisa (~120–240 líneas, sin SVGs inline largos ni datasets gigantes).`
+            }${
+              hasFaithfulFullPage
+                ? " Referencia de página completa en MODO FIEL: reproduce TODAS las secciones del mapa con fidelidad visual, tipográfica y cromática completa (no recortes secciones por el límite v1)."
+                : " Mantén la v1 limpia y concisa (~120–240 líneas, sin SVGs inline largos ni datasets gigantes)."
+            }`
           : filePath
             ? `Aplica los cambios solicitados en \`${filePath}\` usando \`edit_file\` (o \`write_file\` solo si es un rediseño completo). El canvas recarga automáticamente al guardar.`
             : `Guarda el diseño en \`${this.store.prototypesDir.replace(/\\/g, "/")}/<slug>/index.html\` con \`write_file\`.`
@@ -477,12 +549,14 @@ export class AntigravityDispatcher {
         : []),
       ...(input.customPrompt?.trim() ? [``, `Nota del usuario: ${input.customPrompt.trim()}`] : []),
       ``,
-      `1. Lee \`${skillMdPath}\` y \`${refPath}\` en paralelo.`,
-      input.command === "audit" || input.command === "critique"
-        ? `2. Inspecciona \`${filePath ?? "el frame"}\` y responde con el reporte estructurado de Impeccable sin modificar el código todavía.`
-        : input.command === "variants" && prototype
-          ? `2. Crea 3 variantes distintas en \`${this.store.prototypesDir.replace(/\\/g, "/")}/${prototype.id}-v1/index.html\`, \`-v2/index.html\` y \`-v3/index.html\` con \`write_file\` (el canvas las detectará automáticamente).`
-          : `2. Aplica \`/impeccable ${input.command}\` directamente sobre \`${filePath ?? "el frame"}\` con \`edit_file\` (el canvas recargará en vivo al guardar).`
+      `1. Lee \`${skillMdPath}\` y \`${refPath}\`${input.command === "fix-slop" ? ` (y \`${skillRoot}/reference/craft-floor.md\`)` : ""} en paralelo.`,
+      input.command === "fix-slop"
+        ? `2. Inspecciona \`${filePath ?? "el frame"}\` específicamente para **detectar tendencias de AI Slop** (clichés visuales de IA, gradientes/glows genéricos, tarjetas repetitivas, tipografía sin carácter, copy de relleno o baja artesanía) y responde con un diagnóstico estructurado + veredicto sin modificar el código todavía.`
+        : input.command === "audit" || input.command === "critique"
+          ? `2. Inspecciona \`${filePath ?? "el frame"}\` y responde con el reporte estructurado de Impeccable sin modificar el código todavía.`
+          : input.command === "variants" && prototype
+            ? `2. Crea 3 variantes distintas en \`${this.store.prototypesDir.replace(/\\/g, "/")}/${prototype.id}-v1/index.html\`, \`-v2/index.html\` y \`-v3/index.html\` con \`write_file\` (el canvas las detectará automáticamente).`
+            : `2. Aplica \`/impeccable ${input.command}\` directamente sobre \`${filePath ?? "el frame"}\` con \`edit_file\` (el canvas recargará en vivo al guardar).`
     ];
 
     try {
@@ -493,6 +567,129 @@ export class AntigravityDispatcher {
         lines.join("\n")
       ]);
       return { dispatched: true, conversationId: targetConversationId };
+    } catch (err) {
+      return {
+        dispatched: false,
+        reason: err instanceof Error ? err.message : String(err)
+      };
+    }
+  }
+
+  /**
+   * Zero-MCP AI curation: Antigravity inspects the reference screenshots via read_file
+   * and enriches meta.json with edit_file; the local watcher regenerates notes.md + index.json.
+   */
+  async dispatchCurateReferences(
+    conversationId: string | null,
+    entries: DesignReferenceEntry[]
+  ): Promise<DispatchResult> {
+    if (entries.length === 0) {
+      return { dispatched: false, reason: "No hay referencias para curar." };
+    }
+    const startingNew = !conversationId;
+    if (startingNew && !this.isAgentApiAvailable()) {
+      return { dispatched: false, reason: "agentapi no está disponible para curar con IA." };
+    }
+
+    const lines: string[] = [
+      `[Riquex Canvas — Curar Referencias (${entries.length})]`,
+      `Analiza visualmente cada captura con \`read_file\` en paralelo como director de arte y actualiza su \`meta.json\` con \`edit_file\`.`,
+      `Al guardar \`meta.json\`, el Canvas regenera automáticamente \`notes.md\`, \`index.json\` y actualiza la UI.`,
+      ``,
+      ...entries.flatMap((entry, idx) => {
+        const metaPath = entry.notesFile.replace(/notes\.md$/i, "meta.json");
+        const secImgs = (entry.sectionImagePaths ?? []).slice(0, 4);
+        return [
+          `${idx + 1}. **${entry.title}** (id: \`${entry.id}\`)`,
+          `   - Captura principal (read_file): ${entry.desktopImagePath}`,
+          ...(secImgs.length > 0
+            ? [`   - Bandas Retina (read_file): ${secImgs.join(" | ")}`]
+            : []),
+          ...(entry.designTokensPath ? [`   - Tokens: ${entry.designTokensPath}`] : []),
+          `   - Archivo a editar (edit_file): ${metaPath}`
+        ];
+      }),
+      ``,
+      `Campos a mejorar en cada \`meta.json\`: \`title\` (descriptivo y preciso), \`category\` (corregir si aplica), \`register\` (\`brand\`|\`product\`), \`tone\` (\`dark\`|\`light\`|\`tinted\`), \`density\` (\`airy\`|\`balanced\`|\`dense\`), \`industries\` (3–5), \`tags\` (4–6 en inglés/kebab-case), \`layoutAnatomy\` (descripción estructural concreta), \`whyItWorks\` (2–4 puntos de dirección de arte reales), \`avoidCopying\` (1–3 advertencias concretas) y \`"curatedBy": "ai"\`.`
+    ];
+
+    const title =
+      entries.length === 1
+        ? `Curar: ${entries[0].title.slice(0, 36)}`
+        : `Curar ${entries.length} referencias`;
+
+    try {
+      if (startingNew) {
+        const { stdout } = await this.runAgentApi([
+          "new-conversation",
+          `--title=${title}`,
+          lines.join("\n")
+        ]);
+        return {
+          dispatched: true,
+          conversationId: extractConversationId(stdout) ?? undefined,
+          startedNewConversation: true
+        };
+      }
+      await this.runAgentApi(["send-message", `--title=${title}`, conversationId!, lines.join("\n")]);
+      return { dispatched: true, conversationId: conversationId! };
+    } catch (err) {
+      return {
+        dispatched: false,
+        reason: err instanceof Error ? err.message : String(err)
+      };
+    }
+  }
+
+  /**
+   * 1-to-1 Visual Fidelity Verification: compares the reference capture against a fresh
+   * local Playwright screenshot of the generated Canvas frame and asks for a surgical edit_file pass.
+   */
+  async dispatchFidelityCheck(
+    conversationId: string | null,
+    prototype: PrototypeMeta,
+    refEntry: DesignReferenceEntry,
+    currentScreenshotPath: string
+  ): Promise<DispatchResult> {
+    const targetConv = conversationId ?? prototype.linkedConversationId ?? null;
+    if (!targetConv) {
+      return {
+        dispatched: false,
+        reason: "Vincula primero este frame a una conversación para verificar fidelidad."
+      };
+    }
+
+    const filePath = this.store.prototypeHtmlPath(prototype.id).replace(/\\/g, "/");
+    const extraBands = (refEntry.sectionImagePaths ?? []).slice(0, 4);
+
+    const lines: string[] = [
+      `[Riquex Canvas — Verificar Fidelidad]`,
+      `Archivo del frame: ${filePath} ("${prototype.title}", ${prototype.viewport} ${prototype.width}x${prototype.height})`,
+      `Referencia original: **${refEntry.title}** (\`${refEntry.category}\` · ${refEntry.sourceHostname})`,
+      ``,
+      `Compara en paralelo con \`read_file\`:`,
+      `1. Captura ORIGINAL de referencia: ${refEntry.desktopImagePath}`,
+      `2. Captura ACTUAL renderizada del frame: ${currentScreenshotPath}`,
+      ...(extraBands.length > 0
+        ? [
+            `3. Bandas Retina de referencia:`,
+            ...extraBands.map((b, i) => `   - Banda ${i + 1}: ${b}`)
+          ]
+        : []),
+      ...(refEntry.designTokensPath ? [`- Design Tokens: ${refEntry.designTokensPath}`] : []),
+      ...(refEntry.skeletonHtmlPath ? [`- Blueprint estructural: ${refEntry.skeletonHtmlPath}`] : []),
+      ``,
+      `Identifica desviaciones concretas entre la captura ACTUAL y la ORIGINAL (escala tipográfica, Google Fonts, proporciones, alineación, espaciados/padding, contraste de color, bordes/hairlines o elementos faltantes) y corrígelas directamente en \`${filePath}\` con \`edit_file\` en 1 turno. El canvas recargará en vivo al guardar.`
+    ];
+
+    try {
+      await this.runAgentApi([
+        "send-message",
+        `--title=Fidelidad: ${prototype.title}`,
+        targetConv,
+        lines.join("\n")
+      ]);
+      return { dispatched: true, conversationId: targetConv };
     } catch (err) {
       return {
         dispatched: false,

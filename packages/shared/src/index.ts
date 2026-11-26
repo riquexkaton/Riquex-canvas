@@ -174,6 +174,13 @@ export const IMPECCABLE_COMMANDS: ImpeccableCommandInfo[] = [
     referenceFile: "critique.md"
   },
   {
+    id: "fix-slop",
+    label: "Detectar AI Slop",
+    shortDesc: "Detecta clichés de IA (gradientes genéricos, cards repetidas, jerarquía débil y baja artesanía)",
+    category: "evaluate",
+    referenceFile: "audit.md"
+  },
+  {
     id: "polish",
     label: "Polish",
     shortDesc: "Pulido final: alineación óptica, ritmo, estados interactivos y micro-detalles",
@@ -329,6 +336,15 @@ export const ReferencesConfigSchema = z.object({
 });
 export type ReferencesConfig = z.infer<typeof ReferencesConfigSchema>;
 
+export const ReferenceModeSchema = z.enum(["inspire", "faithful"]);
+export type ReferenceMode = z.infer<typeof ReferenceModeSchema>;
+
+export const ReferenceCuratedBySchema = z.enum(["auto", "user", "ai"]);
+export type ReferenceCuratedBy = z.infer<typeof ReferenceCuratedBySchema>;
+
+export const ReferenceSourceTypeSchema = z.enum(["url", "upload", "canvas-frame"]);
+export type ReferenceSourceType = z.infer<typeof ReferenceSourceTypeSchema>;
+
 export const ReferenceCategorySchema = z.enum([
   "hero",
   "navbar",
@@ -361,21 +377,89 @@ export const ReferenceSectionMetricsSchema = z.object({
   width: z.number().default(0),
   height: z.number().default(0),
   paddingY: z.number().default(0),
+  paddingTop: z.number().default(0),
+  paddingBottom: z.number().default(0),
+  paddingX: z.number().default(0),
   maxWidth: z.string().default("auto"),
   layoutType: z.enum(["grid", "flex", "block"]).default("block"),
   gridColumns: z.string().default(""),
   gap: z.string().default(""),
   fontFamilies: z.array(z.string()).default([]),
+  googleFontsUrls: z.array(z.string()).default([]),
   headingPx: z.number().nullable().default(null),
+  headingWeight: z.string().default(""),
+  headingLineHeight: z.string().default(""),
+  headingLetterSpacing: z.string().default(""),
   bodyPx: z.number().nullable().default(null),
+  eyebrowFont: z.string().default(""),
+  eyebrowPx: z.number().nullable().default(null),
+  buttonFont: z.string().default(""),
+  buttonPx: z.number().nullable().default(null),
   borderRadius: z.string().default("0px"),
   backgroundColor: z.string().default(""),
+  backgroundGradient: z.string().default(""),
   textColor: z.string().default(""),
+  mutedTextColor: z.string().default(""),
   accentColor: z.string().default(""),
+  borderColor: z.string().default(""),
+  boxShadow: z.string().default(""),
+  sectionTone: ReferenceToneSchema.default("light"),
   hasMedia: z.boolean().default(false),
-  hasInteractive: z.boolean().default(false)
+  hasInteractive: z.boolean().default(false),
+  truncated: z.boolean().default(false)
 });
 export type ReferenceSectionMetrics = z.infer<typeof ReferenceSectionMetricsSchema>;
+
+export const DEFAULT_REFERENCE_METRICS: ReferenceSectionMetrics =
+  ReferenceSectionMetricsSchema.parse({});
+
+export const PageSectionOutlineItemSchema = z.object({
+  sectionId: z.string(),
+  index: z.number().int().min(0),
+  category: ReferenceCategorySchema,
+  title: z.string(),
+  tone: ReferenceToneSchema.default("light"),
+  height: z.number().default(0),
+  layoutType: z.enum(["grid", "flex", "block"]).default("block"),
+  headingText: z.string().default(""),
+  imageFileName: z.string().default("")
+});
+export type PageSectionOutlineItem = z.infer<typeof PageSectionOutlineItemSchema>;
+
+export const PageDesignTokensSchema = z.object({
+  googleFontsUrls: z.array(z.string()).default([]),
+  fontFamilies: z.array(z.string()).default([]),
+  typeScale: z
+    .object({
+      display: z.string().default(""),
+      h1: z.string().default(""),
+      h2: z.string().default(""),
+      h3: z.string().default(""),
+      body: z.string().default(""),
+      mono: z.string().default("")
+    })
+    .default({ display: "", h1: "", h2: "", h3: "", body: "", mono: "" }),
+  palette: z
+    .object({
+      bg: z.string().default(""),
+      surface: z.string().default(""),
+      text: z.string().default(""),
+      muted: z.string().default(""),
+      accent: z.string().default(""),
+      border: z.string().default("")
+    })
+    .default({ bg: "", surface: "", text: "", muted: "", accent: "", border: "" }),
+  radii: z
+    .object({
+      button: z.string().default("0px"),
+      card: z.string().default("0px")
+    })
+    .default({ button: "0px", card: "0px" }),
+  maxWidth: z.string().default("1440px"),
+  sectionCount: z.number().int().min(0).default(0),
+  sectionsOutline: z.array(PageSectionOutlineItemSchema).default([])
+});
+export type PageDesignTokens = z.infer<typeof PageDesignTokensSchema>;
 
 export const ExtractedSectionCandidateSchema = z.object({
   sectionId: z.string().min(1),
@@ -384,6 +468,7 @@ export const ExtractedSectionCandidateSchema = z.object({
   selector: z.string(),
   suggestedCategory: ReferenceCategorySchema,
   suggestedTitle: z.string(),
+  sectionTone: ReferenceToneSchema.default("light"),
   bbox: z.object({
     x: z.number(),
     y: z.number(),
@@ -395,7 +480,8 @@ export const ExtractedSectionCandidateSchema = z.object({
   metrics: ReferenceSectionMetricsSchema,
   headingText: z.string().default(""),
   textSnippet: z.string().default(""),
-  cleanHtmlPreview: z.string().default("")
+  cleanHtmlPreview: z.string().default(""),
+  skeletonHtml: z.string().default("")
 });
 export type ExtractedSectionCandidate = z.infer<typeof ExtractedSectionCandidateSchema>;
 
@@ -409,6 +495,7 @@ export const UrlExtractionResultSchema = z.object({
   stagingDir: z.string(),
   fullPageImagePath: z.string().nullable().default(null),
   fontFamilies: z.array(z.string()).default([]),
+  googleFontsUrls: z.array(z.string()).default([]),
   paletteSummary: z
     .object({
       bg: z.string().default(""),
@@ -416,6 +503,7 @@ export const UrlExtractionResultSchema = z.object({
       tone: ReferenceToneSchema.default("light")
     })
     .default({ bg: "", text: "", tone: "light" }),
+  designTokens: PageDesignTokensSchema.optional(),
   sections: z.array(ExtractedSectionCandidateSchema).default([])
 });
 export type UrlExtractionResult = z.infer<typeof UrlExtractionResultSchema>;
@@ -429,34 +517,21 @@ export const DesignReferenceEntrySchema = z.object({
   register: ReferenceRegisterSchema.default("brand"),
   tone: ReferenceToneSchema.default("light"),
   density: ReferenceDensitySchema.default("balanced"),
+  curatedBy: ReferenceCuratedBySchema.default("user"),
+  sourceType: ReferenceSourceTypeSchema.default("url"),
   industries: z.array(z.string()).default([]),
   tags: z.array(z.string()).default([]),
   layoutAnatomy: z.string().min(1),
   whyItWorks: z.array(z.string()).default([]),
   avoidCopying: z.array(z.string()).default([]),
   userNotes: z.string().default(""),
-  metrics: ReferenceSectionMetricsSchema.default({
-    width: 0,
-    height: 0,
-    paddingY: 0,
-    maxWidth: "auto",
-    layoutType: "block",
-    gridColumns: "",
-    gap: "",
-    fontFamilies: [],
-    headingPx: null,
-    bodyPx: null,
-    borderRadius: "0px",
-    backgroundColor: "",
-    textColor: "",
-    accentColor: "",
-    hasMedia: false,
-    hasInteractive: false
-  }),
+  metrics: ReferenceSectionMetricsSchema.default(DEFAULT_REFERENCE_METRICS),
   desktopImagePath: z.string().min(1),
   mobileImagePath: z.string().nullable().default(null),
   notesFile: z.string().min(1),
   skeletonHtmlPath: z.string().nullable().default(null),
+  designTokensPath: z.string().nullable().default(null),
+  sectionImagePaths: z.array(z.string()).default([]),
   createdAt: z.string(),
   updatedAt: z.string(),
   usageCount: z.number().int().min(0).default(0),
@@ -473,14 +548,18 @@ export const CuratedReferenceMatchSchema = z.object({
   register: ReferenceRegisterSchema,
   tone: ReferenceToneSchema,
   density: ReferenceDensitySchema,
+  curatedBy: ReferenceCuratedBySchema.optional(),
   industries: z.array(z.string()),
   tags: z.array(z.string()),
   layoutAnatomy: z.string(),
   whyItWorks: z.array(z.string()),
   avoidCopying: z.array(z.string()),
+  metrics: ReferenceSectionMetricsSchema.optional(),
   desktopImagePath: z.string(),
   notesFile: z.string(),
   skeletonHtmlPath: z.string().nullable().optional(),
+  designTokensPath: z.string().nullable().optional(),
+  sectionImagePaths: z.array(z.string()).optional(),
   matchScore: z.number(),
   matchReasons: z.array(z.string()).default([])
 });
@@ -490,7 +569,9 @@ export const ExtractUrlInputSchema = z.object({
   url: z.string().url(),
   includeMobile: z.boolean().default(false),
   maxSections: z.number().int().min(1).max(20).default(12),
-  waitMs: z.number().int().min(0).max(10000).default(1200)
+  waitMs: z.number().int().min(0).max(10000).default(1200),
+  selector: z.string().trim().optional(),
+  viewportMode: z.enum(["auto", "viewport-bands"]).default("auto")
 });
 export type ExtractUrlInput = z.infer<typeof ExtractUrlInputSchema>;
 
@@ -502,6 +583,7 @@ export const SaveReferenceInputSchema = z.object({
   register: ReferenceRegisterSchema.default("brand"),
   tone: ReferenceToneSchema.optional(),
   density: ReferenceDensitySchema.default("balanced"),
+  curatedBy: ReferenceCuratedBySchema.optional(),
   industries: z.array(z.string()).default([]),
   tags: z.array(z.string()).default([]),
   layoutAnatomy: z.string().min(10),
@@ -511,6 +593,58 @@ export const SaveReferenceInputSchema = z.object({
   skeletonHtml: z.string().optional()
 });
 export type SaveReferenceInput = z.infer<typeof SaveReferenceInputSchema>;
+
+export const SaveFullPageReferenceInputSchema = z.object({
+  extractionId: z.string().min(1),
+  title: z.string().min(1),
+  register: ReferenceRegisterSchema.default("brand"),
+  tone: ReferenceToneSchema.optional(),
+  density: ReferenceDensitySchema.default("balanced"),
+  curatedBy: ReferenceCuratedBySchema.optional(),
+  industries: z.array(z.string()).default([]),
+  tags: z.array(z.string()).default([]),
+  layoutAnatomy: z.string().optional(),
+  whyItWorks: z.array(z.string().min(3)).max(6).optional(),
+  avoidCopying: z.array(z.string().min(3)).optional(),
+  userNotes: z.string().default(""),
+  sectionIds: z.array(z.string()).optional()
+});
+export type SaveFullPageReferenceInput = z.infer<typeof SaveFullPageReferenceInputSchema>;
+
+export const UpdateReferenceInputSchema = z.object({
+  title: z.string().min(1).optional(),
+  category: ReferenceCategorySchema.optional(),
+  register: ReferenceRegisterSchema.optional(),
+  tone: ReferenceToneSchema.optional(),
+  density: ReferenceDensitySchema.optional(),
+  curatedBy: ReferenceCuratedBySchema.optional(),
+  industries: z.array(z.string()).optional(),
+  tags: z.array(z.string()).optional(),
+  layoutAnatomy: z.string().min(1).optional(),
+  whyItWorks: z.array(z.string()).optional(),
+  avoidCopying: z.array(z.string()).optional(),
+  userNotes: z.string().optional()
+});
+export type UpdateReferenceInput = z.infer<typeof UpdateReferenceInputSchema>;
+
+export const UploadReferenceInputSchema = z.object({
+  imageDataUrl: z.string().min(20),
+  title: z.string().min(1),
+  sourceUrl: z.string().default(""),
+  sourceHostname: z.string().default("captura-local"),
+  category: ReferenceCategorySchema.default("other"),
+  register: ReferenceRegisterSchema.default("brand"),
+  tone: ReferenceToneSchema.default("dark"),
+  density: ReferenceDensitySchema.default("balanced"),
+  curatedBy: ReferenceCuratedBySchema.default("user"),
+  industries: z.array(z.string()).default([]),
+  tags: z.array(z.string()).default([]),
+  layoutAnatomy: z.string().default(""),
+  whyItWorks: z.array(z.string()).default([]),
+  avoidCopying: z.array(z.string()).default([]),
+  userNotes: z.string().default("")
+});
+export type UploadReferenceInput = z.infer<typeof UploadReferenceInputSchema>;
 
 export const SearchReferencesInputSchema = z.object({
   query: z.string().optional(),

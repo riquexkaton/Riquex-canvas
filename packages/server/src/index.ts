@@ -10,8 +10,12 @@ import {
   CreatePrototypeInputSchema,
   ExtractUrlInputSchema,
   ImpeccableRunInputSchema,
+  ReferenceModeSchema,
+  SaveFullPageReferenceInputSchema,
   SaveReferenceInputSchema,
   SearchReferencesInputSchema,
+  UpdateReferenceInputSchema,
+  UploadReferenceInputSchema,
   VIEWPORT_DIMENSIONS,
   ViewportPresetSchema,
   WsEvent
@@ -19,6 +23,7 @@ import {
 import { buildSkeletonHtml, CanvasStore } from "./store.js";
 import { AntigravityDispatcher } from "./dispatcher.js";
 import { ReferenceLibraryRegistry } from "./references.js";
+import { captureLocalPreviewScreenshot } from "./urlExtractor.js";
 import { registerPreviewRoutes } from "./preview.js";
 import { startPrototypeWatcher, suppressPrototypeWatcher } from "./watcher.js";
 
@@ -335,24 +340,16 @@ app.post("/api/prompt", async (c) => {
   const useCuratedReferences =
     typeof body?.useCuratedReferences === "boolean" ? body.useCuratedReferences : undefined;
   const pinnedReferenceIds = Array.isArray(body?.pinnedReferenceIds)
-    ? body.pinnedReferenceIds.filter(
-        (id: unknown): id is string => typeof id === "string" && id.trim().length > 0
-      )
+    ? body.pinnedReferenceIds
+        .filter((id: unknown): id is string => typeof id === "string" && id.trim().length > 0)
+        .slice(0, 3)
     : [];
-  const refsConfig = await references.readConfig();
-  const autoRefs = useCuratedReferences ?? refsConfig.useCuratedReferences;
-  const curatedReferences =
-    autoRefs || pinnedReferenceIds.length > 0
-      ? await references.matchForPrompt({
-          prompt: prompt || "Diseño visual desde el canvas",
-          pinnedReferenceIds,
-          onlyPinned: !autoRefs && pinnedReferenceIds.length > 0,
-          limit: 2
-        })
-      : [];
-  if (curatedReferences.length > 0) {
-    void references.markUsed(curatedReferences.map((r) => r.id));
-  }
+  const parsedRefMode = ReferenceModeSchema.safeParse(body?.referenceMode);
+  const referenceMode = parsedRefMode.success
+    ? parsedRefMode.data
+    : pinnedReferenceIds.length > 0
+      ? "faithful"
+      : "inspire";
 
   const selectedPrototypeId =
     typeof body?.selectedPrototypeId === "string" && body.selectedPrototypeId.trim()
@@ -399,6 +396,19 @@ app.post("/api/prompt", async (c) => {
     );
 
   const shouldCreateNew = !selectedPrototype || wantsNewDerived;
+
+  const refsConfig = await references.readConfig();
+  const autoRefs = shouldCreateNew && (useCuratedReferences ?? refsConfig.useCuratedReferences);
+  const curatedReferences =
+    autoRefs || pinnedReferenceIds.length > 0
+      ? await references.matchForPrompt({
+          prompt: prompt || "Diseño visual desde el canvas",
+          pinnedReferenceIds,
+          onlyPinned: !autoRefs && pinnedReferenceIds.length > 0,
+          limit: Math.max(2, pinnedReferenceIds.length)
+        })
+      : [];
+
   const targetPrototypes = [];
 
   if (shouldCreateNew) {
@@ -490,9 +500,14 @@ app.post("/api/prompt", async (c) => {
       targetPrototype: targetPrototypes[0] ?? null,
       targetPrototypes,
       attachments,
-      curatedReferences
+      curatedReferences,
+      referenceMode
     }
   );
+
+  if (result.dispatched && curatedReferences.length > 0) {
+    void references.markUsed(curatedReferences.map((r) => r.id));
+  }
 
   if (targetPrototypes.length > 0) {
     if (!result.dispatched) {
@@ -605,6 +620,146 @@ app.post("/api/references/save", async (c) => {
   }
 });
 
+app.post("/api/references/save-full-page", async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const parsed = SaveFullPageReferenceInputSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.flatten() }, 400);
+  }
+  try {
+    const entry = await references.saveFullPageFromExtraction(parsed.data);
+    broadcast({ type: "references:updated", timestamp: Date.now() });
+    return c.json({ ok: true, reference: entry }, 201);
+  } catch (err) {
+    return c.json(
+      { ok: false, error: err instanceof Error ? err.message : String(err) },
+      400
+    );
+  }
+});
+
+app.post("/api/references/upload", async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const parsed = UploadReferenceInputSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.flatten() }, 400);
+  }
+  try {
+    const entry = await references.saveFromUpload(parsed.data);
+    broadcast({ type: "references:updated", timestamp: Date.now() });
+    return c.json({ ok: true, reference: entry }, 201);
+  } catch (err) {
+    return c.json(
+      { ok: false, error: err instanceof Error ? err.message : String(err) },
+      400
+    );
+  }
+});
+
+app.post("/api/references/from-prototype/:id", async (c) => {
+  const protoId = c.req.param("id");
+  const proto = await store.getPrototype(protoId);
+  if (!proto) return c.json({ error: "Frame no encontrado" }, 404);
+  const body = await c.req.json().catch(() => ({}));
+  const html = await fs.promises.readFile(store.prototypeHtmlPath(proto.id), "utf-8").catch(() => "");
+  if (!html.trim()) return c.json({ error: "El frame no tiene HTML todavía" }, 400);
+  try {
+    const entry = await references.saveFromPrototype({
+      proto,
+      previewUrl: `http://127.0.0.1:${port}/preview/${encodeURIComponent(proto.id)}/`,
+      html,
+      title: typeof body?.title === "string" ? body.title : undefined,
+      category: body?.category,
+      tone: body?.tone
+    });
+    broadcast({ type: "references:updated", timestamp: Date.now() });
+    return c.json({ ok: true, reference: entry }, 201);
+  } catch (err) {
+    return c.json(
+      { ok: false, error: err instanceof Error ? err.message : String(err) },
+      500
+    );
+  }
+});
+
+app.patch("/api/references/:id", async (c) => {
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const parsed = UpdateReferenceInputSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.flatten() }, 400);
+  }
+  const updated = await references.updateReference(id, parsed.data);
+  if (!updated) return c.json({ error: "Referencia no encontrada" }, 404);
+  broadcast({ type: "references:updated", timestamp: Date.now() });
+  return c.json({ ok: true, reference: updated });
+});
+
+app.post("/api/references/curate", async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const ids = Array.isArray(body?.referenceIds)
+    ? body.referenceIds.filter((x: unknown): x is string => typeof x === "string" && x.trim().length > 0)
+    : typeof body?.referenceId === "string"
+      ? [body.referenceId]
+      : [];
+  if (ids.length === 0) {
+    return c.json({ error: "referenceIds requerido" }, 400);
+  }
+  const entries = (await Promise.all(ids.map((id: string) => references.getReference(id)))).filter(
+    (e): e is NonNullable<typeof e> => Boolean(e)
+  );
+  if (entries.length === 0) {
+    return c.json({ error: "Referencias no encontradas" }, 404);
+  }
+  const convId =
+    typeof body?.conversationId === "string" && body.conversationId.trim()
+      ? body.conversationId.trim()
+      : lastActiveConversationId;
+  const result = await dispatcher.dispatchCurateReferences(convId, entries);
+  return c.json(result, result.dispatched ? 200 : 409);
+});
+
+app.post("/api/prototypes/:id/verify-fidelity", async (c) => {
+  const protoId = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const referenceId = typeof body?.referenceId === "string" ? body.referenceId.trim() : "";
+  if (!referenceId) return c.json({ error: "referenceId requerido" }, 400);
+
+  const [proto, refEntry] = await Promise.all([
+    store.getPrototype(protoId),
+    references.getReference(referenceId)
+  ]);
+  if (!proto) return c.json({ error: "Frame no encontrado" }, 404);
+  if (!refEntry) return c.json({ error: "Referencia no encontrada" }, 404);
+
+  const convId =
+    typeof body?.conversationId === "string" && body.conversationId.trim()
+      ? body.conversationId.trim()
+      : proto.linkedConversationId ?? lastActiveConversationId;
+
+  try {
+    await fs.promises.mkdir(store.capturesDir, { recursive: true });
+    const shotPath = path.join(store.capturesDir, `fidelity-${proto.id}-${Date.now()}.jpg`);
+    const targetWidth = refEntry.metrics.width >= 320 && refEntry.metrics.width <= 1920
+      ? refEntry.metrics.width
+      : proto.width;
+    const shot = await captureLocalPreviewScreenshot({
+      url: `http://127.0.0.1:${port}/preview/${encodeURIComponent(proto.id)}/`,
+      outPath: shotPath,
+      width: targetWidth,
+      height: proto.height,
+      fullPage: proto.interactive === false || refEntry.category === "full-page"
+    });
+    const result = await dispatcher.dispatchFidelityCheck(convId, proto, refEntry, shot.imagePath);
+    return c.json({ ...result, capturePath: shot.imagePath }, result.dispatched ? 200 : 409);
+  } catch (err) {
+    return c.json(
+      { dispatched: false, reason: err instanceof Error ? err.message : String(err) },
+      500
+    );
+  }
+});
+
 app.post("/api/references/search", async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const parsed = SearchReferencesInputSchema.safeParse(body);
@@ -627,6 +782,25 @@ app.get("/api/references/staging/:extractionId/:fileName", async (c) => {
   });
 });
 
+app.get("/api/references/:id/tokens", async (c) => {
+  const id = c.req.param("id");
+  const tokens = await references.getDesignTokens(id);
+  if (!tokens) return c.json({ error: "Sin design tokens para esta referencia" }, 404);
+  return c.json({ ok: true, designTokens: tokens });
+});
+
+app.get("/api/references/:id/section-image/:fileName", async (c) => {
+  const id = path.basename(c.req.param("id"));
+  const fileName = path.basename(c.req.param("fileName"));
+  const imgPath = path.join(references.itemsDir, id, "sections", fileName);
+  if (!fs.existsSync(imgPath)) return c.json({ error: "Recorte de sección no encontrado" }, 404);
+  const data = await fs.promises.readFile(imgPath);
+  return c.body(data, 200, {
+    "Content-Type": "image/jpeg",
+    "Cache-Control": "public, max-age=3600"
+  });
+});
+
 app.get("/api/references/:id/image", async (c) => {
   const id = c.req.param("id");
   const variant = c.req.query("variant") === "mobile" ? "mobile" : "desktop";
@@ -635,9 +809,18 @@ app.get("/api/references/:id/image", async (c) => {
   const imgPath =
     variant === "mobile" && entry.mobileImagePath ? entry.mobileImagePath : entry.desktopImagePath;
   if (!fs.existsSync(imgPath)) return c.json({ error: "Imagen no encontrada" }, 404);
+  const ext = path.extname(imgPath).toLowerCase();
+  const contentType =
+    ext === ".png"
+      ? "image/png"
+      : ext === ".webp"
+        ? "image/webp"
+        : ext === ".gif"
+          ? "image/gif"
+          : "image/jpeg";
   const data = await fs.promises.readFile(imgPath);
   return c.body(data, 200, {
-    "Content-Type": "image/jpeg",
+    "Content-Type": contentType,
     "Cache-Control": "public, max-age=3600"
   });
 });
@@ -763,6 +946,10 @@ if (fs.existsSync(uiDistDir)) {
 startPrototypeWatcher(store, broadcast, {
   uiDistDir: fs.existsSync(uiDistDir) ? uiDistDir : undefined,
   getActiveConversationId: () => lastActiveConversationId
+});
+
+references.startWatcher(() => {
+  broadcast({ type: "references:updated", timestamp: Date.now() });
 });
 
 const server = serve(

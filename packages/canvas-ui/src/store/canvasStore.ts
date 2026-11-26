@@ -6,7 +6,8 @@ import type {
   CommentAnchorType,
   DesignReferenceEntry,
   DomSnapshot,
-  PrototypeMeta
+  PrototypeMeta,
+  ReferenceMode
 } from "@riquex/shared";
 import { applyAccentToRoot } from "../lib/color";
 
@@ -122,6 +123,8 @@ export interface CanvasState {
   referencesOpen: boolean;
   references: DesignReferenceEntry[];
   pinnedReferenceIds: string[];
+  referenceMode: ReferenceMode;
+  prototypeReferenceMap: Record<string, string>;
   useCuratedReferences: boolean;
   accentHue: number;
   accentIntensity: number;
@@ -165,6 +168,8 @@ export interface CanvasState {
   setReferences: (entries: DesignReferenceEntry[]) => void;
   togglePinnedReference: (id: string) => void;
   clearPinnedReferences: () => void;
+  setReferenceMode: (mode: ReferenceMode) => void;
+  linkPrototypeReference: (prototypeId: string, referenceId: string) => void;
   setUseCuratedReferences: (enabled: boolean) => void;
   setAccent: (hue: number, intensity?: number) => void;
   setShowPins: (show: boolean) => void;
@@ -202,6 +207,8 @@ export const useCanvasStore = create<CanvasState>()(
       referencesOpen: false,
       references: [],
       pinnedReferenceIds: [],
+      referenceMode: "faithful",
+      prototypeReferenceMap: {},
       useCuratedReferences: localStorage.getItem("rq_use_curated_refs") === "true",
       accentHue: readInitialHue(),
       accentIntensity: readInitialIntensity(),
@@ -385,6 +392,11 @@ export const useCanvasStore = create<CanvasState>()(
           return { pinnedReferenceIds: [...s.pinnedReferenceIds.slice(-2), id] };
         }),
       clearPinnedReferences: () => set({ pinnedReferenceIds: [] }),
+      setReferenceMode: (referenceMode) => set({ referenceMode }),
+      linkPrototypeReference: (prototypeId, referenceId) =>
+        set((s) => ({
+          prototypeReferenceMap: { ...s.prototypeReferenceMap, [prototypeId]: referenceId }
+        })),
       setUseCuratedReferences: (enabled) => {
         localStorage.setItem("rq_use_curated_refs", enabled ? "true" : "false");
         set({ useCuratedReferences: enabled });
