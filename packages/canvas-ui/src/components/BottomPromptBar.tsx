@@ -1,18 +1,26 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowUp, Bookmark, ImagePlus, Link2, MessageSquareText, Wand2, X } from "lucide-react";
+import {
+  ArrowUp,
+  Bookmark,
+  ImagePlus,
+  MessageSquareText,
+  Monitor,
+  Smartphone,
+  Wand2,
+  X
+} from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { IMPECCABLE_COMMANDS, type ImpeccableCommand } from "@riquex/shared";
 import { useCanvasStore } from "../store/canvasStore";
 import { apiFetch } from "../lib/api";
 import { ConcaveCorner } from "./ConcaveCorner";
-import { SkillSelect } from "./SkillSelect";
-import { DesignSystemSelect } from "./DesignSystemSelect";
 import { Tooltip } from "./Tooltip";
 
 const COLLAPSED_HEIGHT = 36;
-const EXPANDED_WIDTH = 640;
+const EXPANDED_WIDTH = 620;
 const MAX_IMAGES = 4;
+const MAX_IMAGE_DIM = 1024;
 
 interface PromptAttachment {
   id: string;
@@ -20,15 +28,50 @@ interface PromptAttachment {
   dataUrl: string;
 }
 
-function readImageAsDataUrl(file: File): Promise<string | null> {
+function compressReferenceImage(file: File): Promise<string | null> {
   return new Promise((resolve) => {
     if (!file.type.startsWith("image/")) {
       resolve(null);
       return;
     }
     const reader = new FileReader();
-    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : null);
     reader.onerror = () => resolve(null);
+    reader.onload = () => {
+      const rawUrl = typeof reader.result === "string" ? reader.result : null;
+      if (!rawUrl) {
+        resolve(null);
+        return;
+      }
+      const img = new Image();
+      img.onerror = () => resolve(rawUrl);
+      img.onload = () => {
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
+        if (!w || !h) {
+          resolve(rawUrl);
+          return;
+        }
+        const scale = Math.min(1, MAX_IMAGE_DIM / Math.max(w, h));
+        const targetW = Math.max(1, Math.round(w * scale));
+        const targetH = Math.max(1, Math.round(h * scale));
+        try {
+          const canvas = document.createElement("canvas");
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            resolve(rawUrl);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          const webp = canvas.toDataURL("image/webp", 0.82);
+          resolve(webp.startsWith("data:image/webp") ? webp : canvas.toDataURL("image/jpeg", 0.84));
+        } catch {
+          resolve(rawUrl);
+        }
+      };
+      img.src = rawUrl;
+    };
     reader.readAsDataURL(file);
   });
 }
@@ -42,6 +85,8 @@ export function BottomPromptBar() {
 
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
+  const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
+  const [editSelected, setEditSelected] = useState(true);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [sending, setSending] = useState(false);
   const [collapsedWidth, setCollapsedWidth] = useState(218);
@@ -60,18 +105,13 @@ export function BottomPromptBar() {
     selectedPrototypeIds,
     activeConversationId,
     agentapiAvailable,
-    activeSkillId,
     useCuratedReferences,
     references,
     pinnedReferenceIds,
-    activeDesignSystemId,
     setActiveConversationId,
-    setActiveSkillId,
-    setActiveDesignSystemId,
     togglePinnedReference,
     clearPinnedReferences,
     setLauncherOpen,
-    setSettingsOpen,
     showToast
   } = useCanvasStore(
     useShallow((s) => ({
@@ -80,35 +120,42 @@ export function BottomPromptBar() {
       selectedPrototypeIds: s.selectedPrototypeIds,
       activeConversationId: s.activeConversationId,
       agentapiAvailable: s.agentapiAvailable,
-      activeSkillId: s.activeSkillId,
       useCuratedReferences: s.useCuratedReferences,
       references: s.references,
       pinnedReferenceIds: s.pinnedReferenceIds,
-      activeDesignSystemId: s.activeDesignSystemId,
       setActiveConversationId: s.setActiveConversationId,
-      setActiveSkillId: s.setActiveSkillId,
-      setActiveDesignSystemId: s.setActiveDesignSystemId,
       togglePinnedReference: s.togglePinnedReference,
       clearPinnedReferences: s.clearPinnedReferences,
       setLauncherOpen: s.setLauncherOpen,
-      setSettingsOpen: s.setSettingsOpen,
       showToast: s.showToast
     }))
   );
 
+  const selectedProto =
+    selectedPrototypeIds.length === 1
+      ? prototypes.find((p) => p.id === selectedPrototypeIds[0]) ?? null
+      : null;
   const linkedPrototypes = activeConversationId
     ? prototypes.filter((p) => p.linkedConversationId === activeConversationId)
     : [];
-  const activeProto =
-    (selectedPrototypeIds.length === 1
-      ? linkedPrototypes.find((p) => p.id === selectedPrototypeIds[0])
-      : null) ??
-    linkedPrototypes[0] ??
-    null;
-  const isPromptReady = Boolean(activeConversationId || agentapiAvailable);
-  const isImpeccableReady = linkedPrototypes.length > 0;
+  const activeForImpeccable = selectedProto ?? linkedPrototypes[0] ?? null;
 
-  // Detect `/command` Impeccable autocomplete mode
+  useEffect(() => {
+    setEditSelected(Boolean(selectedProto));
+  }, [selectedProto?.id]);
+
+  const targetProto = editSelected ? selectedProto : null;
+  const isPromptReady = Boolean(activeConversationId || agentapiAvailable);
+
+  const pinnedRefObjects = useMemo(
+    () =>
+      pinnedReferenceIds
+        .map((id) => references.find((r) => r.id === id))
+        .filter((r): r is NonNullable<typeof r> => Boolean(r)),
+    [pinnedReferenceIds, references]
+  );
+
+  // Optional `/command` Impeccable autocomplete (runs ONLY when user types `/`)
   const trimmedStart = text.trimStart();
   const isSlashMode = trimmedStart.startsWith("/");
   const slashToken = isSlashMode ? trimmedStart.slice(1).split(/\s+/)[0].toLowerCase() : "";
@@ -128,9 +175,7 @@ export function BottomPromptBar() {
   useEffect(() => {
     if (!launcherOpen) return;
     const onDown = (e: MouseEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target?.closest?.('[data-skill-select-portal="true"]')) return;
-      if (containerRef.current && !containerRef.current.contains(target as Node)) {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setLauncherOpen(false);
       }
     };
@@ -140,9 +185,7 @@ export function BottomPromptBar() {
 
   useEffect(() => {
     if (!launcherOpen) return;
-    const timer = window.setTimeout(() => {
-      textareaRef.current?.focus();
-    }, 60);
+    const timer = window.setTimeout(() => textareaRef.current?.focus(), 60);
     return () => clearTimeout(timer);
   }, [launcherOpen]);
 
@@ -150,7 +193,7 @@ export function BottomPromptBar() {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(260, Math.max(64, el.scrollHeight))}px`;
+    el.style.height = `${Math.min(240, Math.max(60, el.scrollHeight))}px`;
   }, [text, launcherOpen]);
 
   useLayoutEffect(() => {
@@ -178,7 +221,14 @@ export function BottomPromptBar() {
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [launcherOpen, text, attachments.length, linkedPrototypes.length, matchingCommands.length, pinnedReferenceIds.length]);
+  }, [
+    launcherOpen,
+    text,
+    attachments.length,
+    targetProto?.id,
+    pinnedRefObjects.length,
+    matchingCommands.length
+  ]);
 
   const addImageFiles = async (files: FileList | File[]) => {
     const list = Array.from(files).filter((f) => f.type.startsWith("image/"));
@@ -190,15 +240,15 @@ export function BottomPromptBar() {
     }
     const next: PromptAttachment[] = [];
     for (const file of list.slice(0, slots)) {
-      if (file.size > 10 * 1024 * 1024) {
-        showToast(`"${file.name}" supera 10 MB y fue omitida.`, "warn");
+      if (file.size > 15 * 1024 * 1024) {
+        showToast(`"${file.name}" supera 15 MB y fue omitida.`, "warn");
         continue;
       }
-      const dataUrl = await readImageAsDataUrl(file);
+      const dataUrl = await compressReferenceImage(file);
       if (dataUrl) {
         next.push({
           id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          name: file.name || "imagen.png",
+          name: file.name || "referencia.webp",
           dataUrl
         });
       }
@@ -213,7 +263,7 @@ export function BottomPromptBar() {
   };
 
   const executeImpeccableCommand = async (command: ImpeccableCommand, extraPrompt?: string) => {
-    if (!isImpeccableReady) {
+    if (!activeForImpeccable?.linkedConversationId && !activeConversationId) {
       showToast("Vincula un frame al chat para ejecutar comandos de Impeccable.", "warn");
       return;
     }
@@ -225,17 +275,13 @@ export function BottomPromptBar() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           command,
-          prototypeId: activeProto?.id ?? null,
-          conversationId: activeConversationId,
+          prototypeId: activeForImpeccable?.id ?? null,
+          conversationId: activeForImpeccable?.linkedConversationId ?? activeConversationId,
           customPrompt: extraPrompt || undefined
         })
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.dispatched) {
-        if (data.prototype && typeof data.prototype.id === "string") {
-          useCanvasStore.getState().upsertPrototype(data.prototype);
-          useCanvasStore.getState().requestFocusPrototype(data.prototype.id);
-        }
         setText("");
         setLauncherOpen(false);
         showToast(`Impeccable /${command} enviado a Antigravity`, "success");
@@ -270,11 +316,10 @@ export function BottomPromptBar() {
         body: JSON.stringify({
           conversationId: activeConversationId,
           prompt: trimmed,
+          viewport,
           useCuratedReferences,
           pinnedReferenceIds,
-          skillId: activeSkillId,
-          designSystemId: activeDesignSystemId,
-          selectedPrototypeId: activeProto?.id ?? null,
+          selectedPrototypeId: targetProto?.id ?? null,
           images: attachments.map((a) => ({ name: a.name, dataUrl: a.dataUrl }))
         })
       });
@@ -301,11 +346,7 @@ export function BottomPromptBar() {
         clearPinnedReferences();
         setLauncherOpen(false);
         showToast(
-          data.startedNewConversation
-            ? "Nueva conversación iniciada en Antigravity"
-            : attachments.length > 0
-              ? `Instrucción con ${attachments.length} ${attachments.length === 1 ? "imagen" : "imágenes"} enviada`
-              : "Instrucción enviada a Antigravity",
+          targetProto ? `Editando "${targetProto.title}"…` : "Generando nuevo frame…",
           "success"
         );
       } else {
@@ -355,9 +396,7 @@ export function BottomPromptBar() {
             borderTopRightRadius: launcherOpen ? 26 : 18
           }}
           transition={shellTransition}
-          style={{
-            maxWidth: "calc(100vw - 108px)"
-          }}
+          style={{ maxWidth: "calc(100vw - 108px)" }}
           className="os-squircle pointer-events-auto relative bg-[var(--cs-shell)]"
         >
           <ConcaveCorner
@@ -384,11 +423,7 @@ export function BottomPromptBar() {
                     y: 0,
                     transition: { duration: 0.16, delay: 0.13, ease: [0.2, 0, 0, 1] }
                   }}
-                  exit={{
-                    opacity: 0,
-                    y: 3,
-                    transition: { duration: 0.08, ease: "easeOut" }
-                  }}
+                  exit={{ opacity: 0, y: 3, transition: { duration: 0.08, ease: "easeOut" } }}
                   style={{ width: collapsedWidth, x: "-50%" }}
                   className="absolute bottom-0 left-1/2 flex h-[36px] items-center justify-center gap-2 whitespace-nowrap px-4 text-[11.5px] font-medium text-[var(--cs-ink-2)] transition-colors hover:text-[var(--cs-ink)]"
                 >
@@ -399,291 +434,213 @@ export function BottomPromptBar() {
                   </kbd>
                 </motion.button>
               )}
-            </AnimatePresence>
 
-            <AnimatePresence initial={false}>
               {launcherOpen && (
-                <motion.div
-                  key="bottom-composer-content"
-                  initial={{ opacity: 0, y: 10 }}
+                <motion.form
+                  ref={expandedMeasureRef}
+                  key="bottom-expanded-content"
+                  onSubmit={handleSubmit}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDraggingFile(true);
+                  }}
+                  onDragLeave={() => setIsDraggingFile(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setIsDraggingFile(false);
+                    if (e.dataTransfer.files?.length) {
+                      void addImageFiles(e.dataTransfer.files);
+                    }
+                  }}
+                  initial={{ opacity: 0, y: 6 }}
                   animate={{
                     opacity: 1,
                     y: 0,
-                    transition: { duration: 0.2, delay: 0.06, ease: [0.2, 0, 0, 1] }
+                    transition: { duration: 0.16, delay: 0.09, ease: [0.2, 0, 0, 1] }
                   }}
-                  exit={{
-                    opacity: 0,
-                    y: 10,
-                    transition: { duration: 0.09, ease: "easeOut" }
-                  }}
+                  exit={{ opacity: 0, y: 4, transition: { duration: 0.08, ease: "easeOut" } }}
                   style={{ width: targetWidth, x: "-50%" }}
-                  className="absolute left-1/2 top-0"
+                  className={`absolute bottom-0 left-1/2 flex flex-col gap-2 px-4 pb-3 pt-3.5 ${
+                    isDraggingFile ? "ring-2 ring-inset ring-[var(--cs-primary)]" : ""
+                  }`}
                 >
-                  <form
-                    ref={expandedMeasureRef}
-                    onSubmit={handleSubmit}
-                    onDragOver={(e) => {
-                      if (e.dataTransfer?.types.includes("Files")) {
-                        e.preventDefault();
-                        setIsDraggingFile(true);
-                      }
-                    }}
-                    onDragLeave={(e) => {
-                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                        setIsDraggingFile(false);
-                      }
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      setIsDraggingFile(false);
-                      if (e.dataTransfer?.files?.length) {
-                        void addImageFiles(e.dataTransfer.files);
-                      }
-                    }}
-                    className="p-3"
-                  >
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp,image/gif"
-                      multiple
-                      className="hidden"
-                      onChange={(e) => {
-                        if (e.target.files?.length) {
-                          void addImageFiles(e.target.files);
-                        }
-                        e.target.value = "";
-                      }}
-                    />
-
-                    {isSlashMode && matchingCommands.length > 0 && (
-                      <div className="mb-2 flex flex-col gap-1">
-                        {matchingCommands.map((cmd, idx) => (
-                          <button
-                            key={cmd.id}
-                            type="button"
-                            onClick={() => void executeImpeccableCommand(cmd.id, slashRest)}
-                            className={`os-squircle flex items-center justify-between gap-3 rounded-[14px] px-3 py-2 text-left ${
-                              idx === 0
-                                ? "bg-[var(--cs-surface-high)] text-[var(--cs-ink)]"
-                                : "bg-[var(--cs-surface)] text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
-                            }`}
-                          >
-                            <div className="flex min-w-0 items-center gap-2">
-                              <Wand2 className="h-3.5 w-3.5 shrink-0 text-[var(--cs-primary)]" />
-                              <span className="font-mono text-[11.5px] font-semibold text-[var(--cs-primary)]">
-                                /{cmd.id}
-                              </span>
-                              <span className="truncate text-[11px] text-[var(--cs-ink-2)]">
-                                {cmd.shortDesc}
-                              </span>
-                            </div>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-
-                    <div
-                      className={`os-squircle rounded-[18px] px-4 py-3 transition-colors ${
-                        isDraggingFile
-                          ? "bg-[var(--cs-surface-high)] ring-1 ring-[var(--cs-primary)]"
-                          : "bg-[var(--cs-surface)] focus-within:bg-[var(--cs-surface-high)]/75"
-                      }`}
-                    >
-                      {attachments.length > 0 && (
-                        <div className="mb-2.5 flex flex-wrap items-center gap-2">
-                          {attachments.map((att) => (
-                            <div
-                              key={att.id}
-                              className="os-squircle group relative h-14 w-14 overflow-hidden rounded-[12px] bg-[var(--cs-shell)]"
-                            >
-                              <img
-                                src={att.dataUrl}
-                                alt={att.name}
-                                className="h-full w-full object-cover"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => removeAttachment(att.id)}
-                                title={`Quitar ${att.name}`}
-                                className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-black/75 text-white opacity-90 transition hover:bg-[var(--cs-coral)]"
-                              >
-                                <X className="h-2.5 w-2.5" />
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      <textarea
-                        ref={textareaRef}
-                        rows={3}
-                        value={text}
-                        onChange={(e) => setText(e.target.value)}
-                        onPaste={(e) => {
-                          const items = e.clipboardData?.items;
-                          if (!items) return;
-                          const imageFiles: File[] = [];
-                          for (const item of Array.from(items)) {
-                            if (item.type.startsWith("image/")) {
-                              const file = item.getAsFile();
-                              if (file) imageFiles.push(file);
-                            }
-                          }
-                          if (imageFiles.length > 0) {
-                            e.preventDefault();
-                            void addImageFiles(imageFiles);
-                          }
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === "Escape") {
-                            setLauncherOpen(false);
-                          } else if (e.key === "Enter" && !e.shiftKey) {
-                            e.preventDefault();
-                            void handleSubmit();
-                          }
-                        }}
-                        placeholder={
-                          isPromptReady
-                            ? 'Describe qué diseñar o editar (Ctrl+V para imagen, "/" para Impeccable)…'
-                            : "Vincula un frame al chat para escribirle a Antigravity…"
-                        }
-                        className="w-full resize-none overflow-y-auto bg-transparent text-[13.5px] leading-[1.6] text-[var(--cs-ink)] placeholder:text-[var(--cs-ink-2)]/70 outline-none"
-                      />
-                      {pinnedReferenceIds.length > 0 && (
-                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                          {pinnedReferenceIds.map((refId) => {
-                            const refObj = references.find((r) => r.id === refId);
-                            return (
-                              <span
-                                key={refId}
-                                className="inline-flex max-w-[220px] items-center gap-1 rounded-full bg-[var(--cs-secondary-container)] px-2.5 py-0.5 text-[10.5px] font-medium text-[var(--cs-on-secondary)]"
-                              >
-                                <Bookmark className="h-3 w-3 shrink-0" />
-                                <span className="truncate">{refObj?.title || refId}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => togglePinnedReference(refId)}
-                                  className="ml-0.5 rounded-full opacity-75 hover:opacity-100"
-                                >
-                                  <X className="h-3 w-3" />
-                                </button>
-                              </span>
-                            );
-                          })}
-                        </div>
-                      )}
+                  {/* Optional Impeccable slash command suggestions */}
+                  {isSlashMode && matchingCommands.length > 0 && (
+                    <div className="os-squircle flex flex-col gap-0.5 rounded-[16px] bg-[var(--cs-surface)] p-1.5">
+                      {matchingCommands.map((cmd) => (
+                        <button
+                          key={cmd.id}
+                          type="button"
+                          onClick={() => void executeImpeccableCommand(cmd.id, slashRest)}
+                          className="os-squircle flex items-center justify-between gap-2 rounded-[10px] px-2.5 py-1.5 text-left transition hover:bg-[var(--cs-surface-high)]"
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <Wand2 className="h-3 w-3 shrink-0 text-[var(--cs-primary)]" />
+                            <code className="font-mono text-[11px] font-semibold text-[var(--cs-primary)]">
+                              /{cmd.id}
+                            </code>
+                            <span className="truncate text-[11px] text-[var(--cs-ink-2)]">
+                              {cmd.shortDesc}
+                            </span>
+                          </div>
+                        </button>
+                      ))}
                     </div>
+                  )}
 
-                    {/* Clean non-colliding toolbar */}
-                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 px-1">
-                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                        <SkillSelect
-                          compact
-                          value={activeSkillId}
-                          onChange={setActiveSkillId}
-                          placement="top-start"
-                          onOpenManage={() => {
-                            setLauncherOpen(false);
-                            setSettingsOpen(true, "skills");
-                          }}
-                          className="max-w-[148px] shrink-0"
-                        />
+                  {/* Pinned References from Biblioteca de Buen Gusto */}
+                  {pinnedRefObjects.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {pinnedRefObjects.map((ref) => (
+                        <span
+                          key={ref.id}
+                          className="inline-flex h-6 max-w-[200px] items-center gap-1 rounded-full bg-[var(--cs-surface)] pl-2 pr-1 text-[10.5px] font-medium text-[var(--cs-ink)]"
+                        >
+                          <Bookmark className="h-2.5 w-2.5 shrink-0 text-[var(--cs-primary)]" />
+                          <span className="truncate">{ref.title}</span>
+                          <button
+                            type="button"
+                            onClick={() => togglePinnedReference(ref.id)}
+                            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[var(--cs-ink-3)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                          >
+                            <X className="h-2.5 w-2.5" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
 
-                        <DesignSystemSelect
-                          compact
-                          value={activeDesignSystemId}
-                          onChange={(nextId) => {
-                            setActiveDesignSystemId(nextId);
-                            void apiFetch("api/design-systems/config", {
-                              method: "PATCH",
-                              headers: { "Content-Type": "application/json" },
-                              body: JSON.stringify({ activeSystemId: nextId })
-                            });
-                          }}
-                          placement="top-start"
-                          onBeforeCreate={() => setLauncherOpen(false)}
-                          className="max-w-[144px] shrink-0"
-                        />
+                  {attachments.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {attachments.map((att) => (
+                        <div
+                          key={att.id}
+                          className="group relative h-12 w-12 overflow-hidden rounded-[12px] border border-[var(--cs-outline)] bg-[var(--cs-surface)]"
+                        >
+                          <img
+                            src={att.dataUrl}
+                            alt={att.name}
+                            className="h-full w-full object-cover"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => removeAttachment(att.id)}
+                            className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-black/70 text-white opacity-0 transition group-hover:opacity-100"
+                          >
+                            <X className="h-2.5 w-2.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
 
+                  <textarea
+                    ref={textareaRef}
+                    rows={2}
+                    value={text}
+                    onChange={(e) => setText(e.target.value)}
+                    onPaste={(e) => {
+                      const files = Array.from(e.clipboardData.items)
+                        .filter((item) => item.type.startsWith("image/"))
+                        .map((item) => item.getAsFile())
+                        .filter((f): f is File => Boolean(f));
+                      if (files.length > 0) {
+                        e.preventDefault();
+                        void addImageFiles(files);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        void handleSubmit();
+                      } else if (e.key === "Escape") {
+                        setLauncherOpen(false);
+                      }
+                    }}
+                    placeholder={
+                      targetProto
+                        ? `¿Qué quieres cambiar en "${targetProto.title}"? (o usa /polish, /audit)…`
+                        : "Describe la página o dashboard (puedes pegar imágenes o usar /comandos)…"
+                    }
+                    className="w-full resize-none bg-transparent text-[12.5px] leading-relaxed text-[var(--cs-ink)] placeholder-[var(--cs-ink-3)] outline-none"
+                  />
+
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        className="hidden"
+                        onChange={(e) => {
+                          if (e.target.files) void addImageFiles(e.target.files);
+                          e.target.value = "";
+                        }}
+                      />
+                      <Tooltip label="Adjuntar imagen de referencia" placement="top">
                         <button
                           type="button"
-                          onClick={() => {
-                            setLauncherOpen(false);
-                            setSettingsOpen(true, "frames");
-                          }}
-                          className="inline-flex min-w-0 max-w-[168px] items-center gap-1.5 rounded-full bg-[var(--cs-surface)] px-2.5 py-1 text-[10.5px] font-medium text-[var(--cs-ink-2)] transition hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="flex h-7 items-center gap-1.5 rounded-full bg-[var(--cs-surface)] px-2.5 text-[11px] font-medium text-[var(--cs-ink-2)] transition hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
                         >
-                          <Link2 className="h-3 w-3 shrink-0 text-[var(--cs-primary)]" />
-                          <span className="truncate">
-                            {linkedPrototypes.length > 0
-                              ? activeProto
-                                ? activeProto.title
-                                : `${linkedPrototypes.length} frames`
-                              : activeConversationId
-                                ? "Nuevo frame"
-                                : agentapiAvailable
-                                  ? "Nuevo chat"
-                                  : "Sin chat"}
-                          </span>
+                          <ImagePlus className="h-3.5 w-3.5" />
+                          <span>Imagen</span>
                         </button>
+                      </Tooltip>
 
-                        {!isSlashMode && isImpeccableReady && (
+                      {targetProto ? (
+                        <div className="flex h-7 max-w-[230px] items-center gap-1 rounded-full bg-[var(--cs-secondary-container)] pl-2.5 pr-1 text-[11px] font-medium text-[var(--cs-on-secondary)]">
+                          <span className="truncate">Editando: {targetProto.title}</span>
                           <button
                             type="button"
-                            onClick={() => {
-                              setText("/");
-                              textareaRef.current?.focus();
-                            }}
-                            className="shrink-0 rounded-full bg-[var(--cs-surface)] px-2 py-1 font-mono text-[10px] font-medium text-[var(--cs-primary)] hover:bg-[var(--cs-surface-high)]"
+                            title="Crear frame nuevo en vez de editar"
+                            onClick={() => setEditSelected(false)}
+                            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full hover:bg-black/15"
                           >
-                            /
+                            <X className="h-3 w-3" />
                           </button>
-                        )}
-                      </div>
-
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <Tooltip
-                          label="Adjuntar imagen de referencia (o pega con Ctrl+V)"
-                          placement="top"
-                        >
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-0.5 rounded-full bg-[var(--cs-surface)] p-0.5">
                           <button
                             type="button"
-                            onClick={() => fileInputRef.current?.click()}
-                            className={`flex h-7 items-center gap-1 rounded-full px-2 text-[10.5px] font-medium transition ${
-                              attachments.length > 0
-                                ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
-                                : "text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                            onClick={() => setViewport("desktop")}
+                            className={`flex h-6 items-center gap-1 rounded-full px-2 text-[10.5px] font-medium transition ${
+                              viewport === "desktop"
+                                ? "bg-[var(--cs-primary)] text-[var(--cs-on-primary)]"
+                                : "text-[var(--cs-ink-2)] hover:text-[var(--cs-ink)]"
                             }`}
                           >
-                            <ImagePlus className="h-3.5 w-3.5" />
-                            {attachments.length > 0 && <span>{attachments.length}</span>}
+                            <Monitor className="h-3 w-3" />
+                            <span>Desktop</span>
                           </button>
-                        </Tooltip>
-
-                        <Tooltip label="Cerrar" shortcut="ESC" placement="top">
                           <button
                             type="button"
-                            onClick={() => setLauncherOpen(false)}
-                            className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--cs-ink-2)] transition hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                            onClick={() => setViewport("mobile")}
+                            className={`flex h-6 items-center gap-1 rounded-full px-2 text-[10.5px] font-medium transition ${
+                              viewport === "mobile"
+                                ? "bg-[var(--cs-primary)] text-[var(--cs-on-primary)]"
+                                : "text-[var(--cs-ink-2)] hover:text-[var(--cs-ink)]"
+                            }`}
                           >
-                            <X className="h-3.5 w-3.5" />
+                            <Smartphone className="h-3 w-3" />
+                            <span>Mobile</span>
                           </button>
-                        </Tooltip>
-
-                        <motion.button
-                          whileTap={{ scale: 0.92 }}
-                          type="submit"
-                          disabled={(!text.trim() && attachments.length === 0) || sending || !isPromptReady}
-                          className="inline-flex h-7 items-center gap-1.5 rounded-full bg-[var(--cs-primary)] px-3.5 text-[11.5px] font-medium text-[var(--cs-on-primary)] transition hover:brightness-105 disabled:opacity-35"
-                        >
-                          <span>{sending ? "Enviando…" : "Enviar"}</span>
-                          <ArrowUp className="h-3.5 w-3.5 stroke-[2.4]" />
-                        </motion.button>
-                      </div>
+                        </div>
+                      )}
                     </div>
-                  </form>
-                </motion.div>
+
+                    <motion.button
+                      whileTap={{ scale: 0.9 }}
+                      type="submit"
+                      disabled={(!text.trim() && attachments.length === 0) || sending}
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--cs-primary)] text-[var(--cs-on-primary)] transition hover:brightness-105 disabled:opacity-35"
+                    >
+                      <ArrowUp className="h-3.5 w-3.5 stroke-[2.4]" />
+                    </motion.button>
+                  </div>
+                </motion.form>
               )}
             </AnimatePresence>
           </div>

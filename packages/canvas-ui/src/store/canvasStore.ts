@@ -1,29 +1,17 @@
 import { create } from "zustand";
 import { temporal } from "zundo";
 import type {
-  AgentCursorState,
   CanvasComment,
   CanvasMode,
-  ClarificationSession,
   CommentAnchorType,
   DesignReferenceEntry,
-  DesignSkillDescriptor,
-  DesignSystemDescriptor,
-  DesignSystemsResponse,
   DomSnapshot,
-  ImpeccableScanResult,
-  PrototypeMeta,
-  SkillsResponse
+  PrototypeMeta
 } from "@riquex/shared";
-
 import { applyAccentToRoot } from "../lib/color";
 
 export type TopDrawerTab = "comments";
-export type SettingsCategory =
-  | "appearance"
-  | "skills"
-  | "design-systems"
-  | "frames";
+export type SettingsCategory = "appearance" | "frames";
 
 export interface DraftComment {
   anchorType: CommentAnchorType;
@@ -33,7 +21,6 @@ export interface DraftComment {
   screenX: number;
   screenY: number;
   dom?: DomSnapshot;
-  captureDataUrl?: string;
 }
 
 export interface LivePinPosition {
@@ -59,30 +46,6 @@ export type DialogState =
       defaultValue?: string;
       confirmLabel?: string;
       onSubmit: (value: string) => void;
-    }
-  | null;
-
-export type SkillModalState =
-  | {
-      mode: "create";
-      origin?: "prompt" | "frame" | "manual";
-      sourcePrototypeId?: string | null;
-    }
-  | {
-      mode: "edit";
-      skillId: string;
-    }
-  | null;
-
-export type DesignSystemModalState =
-  | {
-      mode: "create";
-      origin?: "prompt" | "frame" | "images" | "url";
-      sourcePrototypeId?: string | null;
-    }
-  | {
-      mode: "edit";
-      systemId: string;
     }
   | null;
 
@@ -142,8 +105,6 @@ function readInitialIntensity(): number {
 export interface CanvasState {
   prototypes: PrototypeMeta[];
   comments: CanvasComment[];
-  clarifications: ClarificationSession[];
-  agents: AgentCursorState[];
   mode: CanvasMode;
   autoRun: boolean;
   activeConversationId: string | null;
@@ -171,37 +132,18 @@ export interface CanvasState {
   accentHue: number;
   accentIntensity: number;
   showPins: boolean;
-  showMiniMap: boolean;
   zoom: number;
   focusRequestId: string | null;
   playingPrototypeId: string | null;
-  impeccableScans: Record<string, ImpeccableScanResult>;
-  scanningPrototypeId: string | null;
-  reviewingPrototypes: Record<string, { label: string; startedAt: number }>;
-  designSkills: DesignSkillDescriptor[];
-  defaultSkillId: string | null;
-  pinnedSkillIds: string[];
-  hiddenSkillIds: string[];
-  activeSkillId: string | null;
-  designSystems: DesignSystemDescriptor[];
-  activeDesignSystemId: string | null;
-  skillModal: SkillModalState;
-  designSystemModal: DesignSystemModalState;
   toast: { message: string; tone: "info" | "warn" | "error" | "success" } | null;
 
   setFullState: (payload: {
     prototypes: PrototypeMeta[];
     comments: CanvasComment[];
-    clarifications?: ClarificationSession[];
-    agents?: AgentCursorState[];
     serverConversationId: string | null;
     agentapiAvailable: boolean;
     workspaceDir: string;
   }) => void;
-  upsertClarification: (session: ClarificationSession) => void;
-  removeClarification: (id: string) => void;
-  upsertAgent: (agent: AgentCursorState) => void;
-  removeAgent: (agentId: string) => void;
   setConnected: (connected: boolean) => void;
   setMode: (mode: CanvasMode) => void;
   setAutoRun: (autoRun: boolean) => void;
@@ -232,20 +174,9 @@ export interface CanvasState {
   setUseCuratedReferences: (enabled: boolean) => void;
   setAccent: (hue: number, intensity?: number) => void;
   setShowPins: (show: boolean) => void;
-  setShowMiniMap: (show: boolean) => void;
   setZoom: (zoom: number) => void;
   requestFocusPrototype: (id: string | null) => void;
   setPlayingPrototypeId: (id: string | null) => void;
-  setImpeccableScan: (prototypeId: string, result: ImpeccableScanResult) => void;
-  clearImpeccableScan: (prototypeId: string) => void;
-  setScanningPrototypeId: (id: string | null) => void;
-  setPrototypeReviewing: (prototypeId: string, reviewing: boolean, label?: string) => void;
-  setSkillsState: (payload: SkillsResponse) => void;
-  setActiveSkillId: (skillId: string | null) => void;
-  setDesignSystemsState: (payload: DesignSystemsResponse) => void;
-  setActiveDesignSystemId: (systemId: string | null) => void;
-  setSkillModal: (modal: SkillModalState) => void;
-  setDesignSystemModal: (modal: DesignSystemModalState) => void;
   showToast: (message: string, tone?: "info" | "warn" | "error" | "success") => void;
 }
 
@@ -254,8 +185,6 @@ export const useCanvasStore = create<CanvasState>()(
     (set) => ({
       prototypes: [],
       comments: [],
-      clarifications: [],
-      agents: [],
       mode: "move",
       autoRun: true,
       activeConversationId: readInitialConversationId(),
@@ -283,32 +212,14 @@ export const useCanvasStore = create<CanvasState>()(
       accentHue: readInitialHue(),
       accentIntensity: readInitialIntensity(),
       showPins: true,
-      showMiniMap: false,
       zoom: 1,
       focusRequestId: null,
       playingPrototypeId: null,
-      impeccableScans: {},
-      scanningPrototypeId: null,
-      reviewingPrototypes: {},
-      designSkills: [],
-      defaultSkillId: "impeccable",
-      pinnedSkillIds: [],
-      hiddenSkillIds: [],
-      activeSkillId:
-        localStorage.getItem("rq_active_skill_id") === "__free__"
-          ? null
-          : localStorage.getItem("rq_active_skill_id") || "impeccable",
-      designSystems: [],
-      activeDesignSystemId: null,
-      skillModal: null,
-      designSystemModal: null,
       toast: null,
 
       setFullState: ({
         prototypes,
         comments,
-        clarifications,
-        agents,
         serverConversationId,
         agentapiAvailable,
         workspaceDir
@@ -319,43 +230,11 @@ export const useCanvasStore = create<CanvasState>()(
           return {
             prototypes,
             comments,
-            clarifications: clarifications ?? state.clarifications,
-            agents: agents ?? state.agents,
             agentapiAvailable,
             workspaceDir,
             activeConversationId: resolvedConv
           };
         }),
-
-      upsertClarification: (session) =>
-        set((state) => {
-          const exists = state.clarifications.some((c) => c.id === session.id);
-          return {
-            clarifications: exists
-              ? state.clarifications.map((c) => (c.id === session.id ? session : c))
-              : [session, ...state.clarifications]
-          };
-        }),
-
-      removeClarification: (id) =>
-        set((state) => ({
-          clarifications: state.clarifications.filter((c) => c.id !== id)
-        })),
-
-      upsertAgent: (agent) =>
-        set((state) => {
-          const exists = state.agents.some((a) => a.agentId === agent.agentId);
-          return {
-            agents: exists
-              ? state.agents.map((a) => (a.agentId === agent.agentId ? agent : a))
-              : [...state.agents, agent]
-          };
-        }),
-
-      removeAgent: (agentId) =>
-        set((state) => ({
-          agents: state.agents.filter((a) => a.agentId !== agentId)
-        })),
 
       setConnected: (connected) => set({ connected }),
       setMode: (mode) => set({ mode, draftComment: null, contextMenu: null }),
@@ -382,10 +261,9 @@ export const useCanvasStore = create<CanvasState>()(
           const nextPrototypes = exists
             ? state.prototypes.map((p) => (p.id === proto.id ? proto : p))
             : [...state.prototypes, proto];
-          const isGenerating = proto.generationStatus === "generating";
           return {
             prototypes: nextPrototypes,
-            ...(isGenerating ? { contextMenu: null } : {})
+            ...(proto.generationStatus === "generating" ? { contextMenu: null } : {})
           };
         }),
 
@@ -397,17 +275,12 @@ export const useCanvasStore = create<CanvasState>()(
         })),
 
       bumpReload: (prototypeId) =>
-        set((state) => {
-          const nextReviewing = { ...state.reviewingPrototypes };
-          delete nextReviewing[prototypeId];
-          return {
-            reloadTokens: {
-              ...state.reloadTokens,
-              [prototypeId]: (state.reloadTokens[prototypeId] ?? 0) + 1
-            },
-            reviewingPrototypes: nextReviewing
-          };
-        }),
+        set((state) => ({
+          reloadTokens: {
+            ...state.reloadTokens,
+            [prototypeId]: (state.reloadTokens[prototypeId] ?? 0) + 1
+          }
+        })),
 
       upsertComment: (comment) =>
         set((state) => {
@@ -523,7 +396,6 @@ export const useCanvasStore = create<CanvasState>()(
           return { accentHue: nextHue, accentIntensity: nextIntensity };
         }),
       setShowPins: (showPins) => set({ showPins }),
-      setShowMiniMap: (showMiniMap) => set({ showMiniMap }),
       setZoom: (zoom) => set({ zoom }),
       requestFocusPrototype: (focusRequestId) => set({ focusRequestId }),
       setPlayingPrototypeId: (playingPrototypeId) =>
@@ -537,75 +409,12 @@ export const useCanvasStore = create<CanvasState>()(
           draftComment: null,
           mode: playingPrototypeId ? "interact" : "move"
         }),
-      setImpeccableScan: (prototypeId, result) =>
-        set((state) => ({
-          impeccableScans: {
-            ...state.impeccableScans,
-            [prototypeId]: result
-          }
-        })),
-      clearImpeccableScan: (prototypeId) =>
-        set((state) => {
-          const next = { ...state.impeccableScans };
-          delete next[prototypeId];
-          return { impeccableScans: next };
-        }),
-      setScanningPrototypeId: (scanningPrototypeId) => set({ scanningPrototypeId }),
-      setPrototypeReviewing: (prototypeId, reviewing, label) =>
-        set((state) => {
-          const next = { ...state.reviewingPrototypes };
-          if (reviewing) {
-            next[prototypeId] = {
-              label: label || "Revisando…",
-              startedAt: Date.now()
-            };
-          } else {
-            delete next[prototypeId];
-          }
-          return { reviewingPrototypes: next };
-        }),
-
-      setSkillsState: (payload) =>
-        set((state) => {
-          const validIds = new Set(payload.skills.map((s) => s.id));
-          const saved = localStorage.getItem("rq_active_skill_id");
-          let nextActive = state.activeSkillId;
-          if (saved === "__free__") {
-            nextActive = null;
-          } else if (nextActive && !validIds.has(nextActive)) {
-            nextActive = payload.defaultSkillId;
-          } else if (nextActive === undefined) {
-            nextActive = payload.defaultSkillId;
-          }
-          return {
-            designSkills: payload.skills,
-            defaultSkillId: payload.defaultSkillId,
-            pinnedSkillIds: payload.pinnedSkillIds,
-            hiddenSkillIds: payload.hiddenSkillIds,
-            activeSkillId: nextActive
-          };
-        }),
-
-      setActiveSkillId: (skillId) => {
-        localStorage.setItem("rq_active_skill_id", skillId ? skillId : "__free__");
-        set({ activeSkillId: skillId });
-      },
-
-      setDesignSystemsState: (payload) =>
-        set({
-          designSystems: payload.systems,
-          activeDesignSystemId: payload.activeSystemId
-        }),
-
-      setActiveDesignSystemId: (systemId) => set({ activeDesignSystemId: systemId }),
-      setSkillModal: (skillModal) => set({ skillModal }),
-      setDesignSystemModal: (designSystemModal) => set({ designSystemModal }),
 
       showToast: (message, tone = "info") => {
         set({ toast: { message, tone } });
         window.setTimeout(() => {
           set((s) => (s.toast?.message === message ? { toast: null } : s));
-        }, 4200);
+        }, 3800);
       }
     }),
     {

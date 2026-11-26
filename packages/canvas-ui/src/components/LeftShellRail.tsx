@@ -97,7 +97,6 @@ export function LeftShellRail() {
 
   return (
     <aside className="z-40 flex h-full w-[48px] shrink-0 flex-col items-center justify-between bg-[var(--cs-shell)] py-2.5 select-none">
-      {/* Top Group: Essential 3-Tool Caelestia Vertical Pill (Navigate + Comment) */}
       <div className="flex flex-col items-center">
         <div className="flex flex-col items-center gap-1 rounded-full border border-[var(--cs-outline)] bg-[var(--cs-surface)] p-1">
           {TOOLS.map(({ mode: toolMode, label, description, shortcut, icon: Icon }) => {
@@ -135,16 +134,9 @@ export function LeftShellRail() {
         </div>
       </div>
 
-      {/* Middle Group: Caelestia Recessed Vertical Frame Pill (icon + vertical text, ZERO dot) */}
       <Tooltip
         label={activeProto ? activeProto.title : "Sin frames"}
-        description={
-          activeProto
-            ? activeProto.linkedConversationId
-              ? "Vinculado al chat · clic para centrar"
-              : "Sin vínculo · clic para centrar"
-            : "Crea un prototipo para empezar"
-        }
+        description={activeProto ? "Clic para centrar este frame" : "Crea un frame para empezar"}
         placement="right"
       >
         <button
@@ -162,15 +154,10 @@ export function LeftShellRail() {
         </button>
       </Tooltip>
 
-      {/* Bottom Group: Comments, Fit View & Settings (all with custom tooltips, zero status dots) */}
       <div className="flex flex-col items-center gap-1.5">
         <Tooltip
           label="Comentarios"
-          description={
-            openCommentsCount > 0
-              ? `${openCommentsCount} abiertos en el canvas`
-              : "Ver hilos de comentarios"
-          }
+          description={openCommentsCount > 0 ? `${openCommentsCount} abiertos` : "Ver hilos y lotes"}
           placement="right"
         >
           <motion.button
@@ -193,11 +180,7 @@ export function LeftShellRail() {
           </motion.button>
         </Tooltip>
 
-        <Tooltip
-          label="Centrar canvas"
-          description="Encuadra todos los frames en pantalla"
-          placement="right"
-        >
+        <Tooltip label="Centrar canvas" placement="right">
           <motion.button
             whileTap={{ scale: 0.88 }}
             transition={M3_SPRING_FAST}
@@ -213,8 +196,8 @@ export function LeftShellRail() {
           label="Biblioteca de Referencias"
           description={
             pinnedReferencesCount > 0
-              ? `${pinnedReferencesCount} fijada${pinnedReferencesCount > 1 ? "s" : ""} para el próximo diseño · Extraer URLs y explorar patrones`
-              : "Explora tus patrones curados o extrae secciones desde una URL"
+              ? `${pinnedReferencesCount} fijada${pinnedReferencesCount > 1 ? "s" : ""} para el próximo diseño`
+              : "Explora tus referencias curadas o extrae secciones desde una URL"
           }
           placement="right"
         >
@@ -240,7 +223,7 @@ export function LeftShellRail() {
 
         <Tooltip
           label="Ajustes y color"
-          description="Frames, color de la interfaz y preferencias"
+          description="Color OKLCH personalizado, frames y preferencias"
           placement="right"
         >
           <motion.button
@@ -259,8 +242,8 @@ export function LeftShellRail() {
         </Tooltip>
 
         <Tooltip
-          label="Guía de Impeccable"
-          description="Qué significa cada comando (/audit, /critique, /polish…) y cuándo usarlo"
+          label="Ayudas de Impeccable"
+          description="Comandos opcionales (/polish, /audit, /bolder, /distill…) bajo demanda"
           placement="right"
         >
           <motion.button

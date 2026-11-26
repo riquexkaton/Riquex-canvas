@@ -6,12 +6,14 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 const bundledDir = path.join(repoRoot, "bundled-skills");
-const pluginSkillsDir = path.join(repoRoot, "antigravity-plugin", "skills");
+const pluginDir = path.join(repoRoot, "antigravity-plugin");
+const pluginSkillsDir = path.join(pluginDir, "skills");
 const home = process.env.USERPROFILE || process.env.HOME || "";
 
-// Core bundled skills: 100% official upstream skills (zero invented/synthetic skills)
-const CORE_SKILL_FOLDERS = [
-  "impeccable",
+// Only Impeccable is shipped (as an optional on-demand skill, decoupled from the canvas core)
+const CORE_SKILL_FOLDERS = ["impeccable"];
+
+const RETIRED_SKILL_FOLDERS = [
   "frontend-design",
   "emil-design-eng",
   "animate",
@@ -19,11 +21,7 @@ const CORE_SKILL_FOLDERS = [
   "gestures",
   "choreograph",
   "baseline-ui",
-  "web-design-guidelines"
-];
-
-// Retired / synthetic skills removed from bundled-skills, antigravity-plugin/skills, and installed plugin
-const RETIRED_SKILL_FOLDERS = [
+  "web-design-guidelines",
   "emil-motion",
   "art-director-stack",
   "riquex-design-core",
@@ -67,10 +65,7 @@ function rmSafe(target) {
 }
 
 function syncDirSafe(src, dst) {
-  // Prefer clean replacement; if Windows holds a watcher lock on the directory, mirror files in-place.
-  if (fs.existsSync(dst)) {
-    rmSafe(dst);
-  }
+  if (fs.existsSync(dst)) rmSafe(dst);
   copyFiltered(src, dst);
 }
 
@@ -84,9 +79,7 @@ function findLocalSkill(folder) {
   ];
   for (const root of roots) {
     const candidate = path.join(root, folder);
-    if (fs.existsSync(path.join(candidate, "SKILL.md"))) {
-      return candidate;
-    }
+    if (fs.existsSync(path.join(candidate, "SKILL.md"))) return candidate;
   }
   return null;
 }
@@ -94,7 +87,8 @@ function findLocalSkill(folder) {
 fs.mkdirSync(bundledDir, { recursive: true });
 fs.mkdirSync(pluginSkillsDir, { recursive: true });
 
-// Remove retired skills from bundled-skills and antigravity-plugin/skills
+// Remove retired skills & retired mcp_config.json
+rmSafe(path.join(pluginDir, "mcp_config.json"));
 for (const retired of RETIRED_SKILL_FOLDERS) {
   rmSafe(path.join(bundledDir, retired));
   rmSafe(path.join(pluginSkillsDir, retired));
@@ -122,30 +116,38 @@ for (const folder of CORE_SKILL_FOLDERS) {
   bundledCount++;
 }
 
-// Mirror antigravity-plugin/skills/* + rules into local installed Antigravity plugin if present
+// Mirror skills + rules + plugin metadata to installed Antigravity plugin
 const installedPluginDir = path.join(home, ".gemini", "config", "plugins", "riquex-canvas-design");
 if (home && fs.existsSync(installedPluginDir)) {
   const installedSkillsDir = path.join(installedPluginDir, "skills");
   fs.mkdirSync(installedSkillsDir, { recursive: true });
+  rmSafe(path.join(installedPluginDir, "mcp_config.json"));
   for (const retired of RETIRED_SKILL_FOLDERS) {
     rmSafe(path.join(installedSkillsDir, retired));
   }
   for (const folder of CORE_SKILL_FOLDERS) {
     const src = path.join(bundledDir, folder);
     if (!fs.existsSync(path.join(src, "SKILL.md"))) continue;
-    const dst = path.join(installedSkillsDir, folder);
-    syncDirSafe(src, dst);
+    syncDirSafe(src, path.join(installedSkillsDir, folder));
   }
-  const rulesSrc = path.join(repoRoot, "antigravity-plugin", "rules", "AGENTS.md");
-  const rulesDst = path.join(installedPluginDir, "rules", "AGENTS.md");
-  if (fs.existsSync(rulesSrc)) {
-    fs.mkdirSync(path.dirname(rulesDst), { recursive: true });
-    fs.copyFileSync(rulesSrc, rulesDst);
+
+  for (const rel of [
+    path.join("rules", "AGENTS.md"),
+    "plugin.json",
+    path.join("sidecars", "canvas", "sidecar.json")
+  ]) {
+    const src = path.join(pluginDir, rel);
+    const dst = path.join(installedPluginDir, rel);
+    if (fs.existsSync(src)) {
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.copyFileSync(src, dst);
+    }
   }
-  console.log(`[sync] Synced ${bundledCount} core skill(s) + rules to ${installedPluginDir}`);
+
+  console.log(`[sync] Synced ${bundledCount} optional skill (impeccable) + lean plugin files to ${installedPluginDir}`);
 }
 
-console.log(`[done] Bundled & synced ${bundledCount}/${CORE_SKILL_FOLDERS.length} core skill(s).`);
+console.log(`[done] Bundled & synced ${bundledCount}/${CORE_SKILL_FOLDERS.length} skill(s).`);
 if (missing.length > 0) {
   console.warn(`[warn] Missing skills: ${missing.join(", ")}`);
   process.exitCode = 1;

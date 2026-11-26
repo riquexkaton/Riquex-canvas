@@ -1,11 +1,11 @@
 {
   "name": "riquex-canvas-design",
   "displayName": "Riquex Canvas Design",
-  "version": "0.1.0",
-  "description": "Canvas infinito estilo Claude Design en el panel lateral de Antigravity con múltiples prototipos en vivo, comentarios libres y vinculados al DOM, y edición inmediata al comentar.",
+  "version": "0.2.0",
+  "description": "Canvas infinito ultra-ligero (HTML + Tailwind + Lucide + Chart.js) en el panel lateral de Antigravity con imágenes de referencia y comentarios vinculados al DOM.",
   "suggestedPrompts": [
-    "Crea 2 variantes de una landing page moderna en el canvas y vincúlalas a este chat",
-    "Duplica el prototipo actual a una variante minimalista en modo claro",
-    "Revisa los comentarios pendientes del canvas y aplica los cambios"
+    "Crea una landing page moderna en el canvas",
+    "Diseña un dashboard de analíticas oscuro con métricas y gráfica",
+    "Aplica los comentarios pendientes del canvas"
   ]
 }

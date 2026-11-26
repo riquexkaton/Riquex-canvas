@@ -133,15 +133,11 @@ export function CommentPopover() {
     return () => clearTimeout(timer);
   }, [draftComment, refs]);
 
-  // Close when clicking outside the speech bubble (and its portaled command menu)
   useEffect(() => {
     if (!draftComment) return;
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node;
-      if (
-        bubbleRef.current?.contains(target) ||
-        selectMenuRef.current?.contains(target)
-      ) {
+      if (bubbleRef.current?.contains(target) || selectMenuRef.current?.contains(target)) {
         return;
       }
       setDraftComment(null);
@@ -150,7 +146,6 @@ export function CommentPopover() {
     return () => window.removeEventListener("mousedown", onDown, true);
   }, [draftComment, setDraftComment]);
 
-  // Auto-grow borderless textarea smoothly
   useLayoutEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
@@ -165,11 +160,8 @@ export function CommentPopover() {
     : null;
 
   const hasLinkedTarget = targetProto
-    ? Boolean(targetProto.linkedConversationId)
-    : Boolean(
-        activeConversationId &&
-          prototypes.some((p) => p.linkedConversationId === activeConversationId)
-      );
+    ? Boolean(targetProto.linkedConversationId || activeConversationId)
+    : Boolean(activeConversationId);
 
   const willTriggerImmediately = autoRun && hasLinkedTarget;
 
@@ -197,7 +189,6 @@ export function CommentPopover() {
           y: draftComment.y,
           body: body.trim(),
           dom: draftComment.dom,
-          captureDataUrl: draftComment.captureDataUrl,
           autoDispatch: autoRun,
           activeConversationId
         })
@@ -237,8 +228,7 @@ export function CommentPopover() {
           prototypeId: draftComment.prototypeId,
           conversationId: targetProto?.linkedConversationId ?? activeConversationId,
           customPrompt: body.trim() || undefined,
-          dom: draftComment.dom,
-          captureDataUrl: draftComment.captureDataUrl
+          dom: draftComment.dom
         })
       });
       if (res.ok) {
@@ -304,7 +294,6 @@ export function CommentPopover() {
             />
 
             <div className="mt-2 flex items-center justify-between gap-2">
-              {/* Compact Caelestia Select for Impeccable element command */}
               <div className="relative">
                 <div className="flex items-center gap-1">
                   <button

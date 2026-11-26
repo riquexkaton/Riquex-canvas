@@ -12,7 +12,6 @@ import { useShallow } from "zustand/react/shallow";
 import { useCanvasSocket } from "./hooks/useCanvasSocket";
 import { useCanvasStore } from "./store/canvasStore";
 import { ArtboardNode, type ArtboardFlowNode } from "./components/ArtboardNode";
-import { AgentCursorsLayer } from "./components/AgentCursorsLayer";
 import { CommentPinsLayer } from "./components/CommentPinsLayer";
 import { CommentPopover } from "./components/CommentPopover";
 import { CommentThreadPopover } from "./components/CommentThreadPopover";
@@ -26,9 +25,6 @@ import { SettingsDrawer } from "./components/SettingsDrawer";
 import { ReferencesDrawer } from "./components/ReferencesDrawer";
 import { InteractivePlayerModal } from "./components/InteractivePlayerModal";
 import { NewPrototypeModal } from "./components/NewPrototypeModal";
-import { CreateSkillModal } from "./components/CreateSkillModal";
-import { CreateDesignSystemModal } from "./components/CreateDesignSystemModal";
-import { ClarificationModal } from "./components/ClarificationModal";
 import { apiFetch } from "./lib/api";
 import { applyAccentToRoot } from "./lib/color";
 
@@ -90,7 +86,6 @@ export default function App() {
     }))
   );
 
-  // Sync dynamic OKLCH tonal palette onto :root and broadcast to all live prototype iframes
   useEffect(() => {
     applyAccentToRoot(accentHue, accentIntensity);
     const iframes = document.querySelectorAll<HTMLIFrameElement>(
@@ -324,12 +319,9 @@ export default function App() {
   };
 
   return (
-    /* Caelestia Continuous Outer Shell Bezel Frame */
     <div className="flex h-screen w-screen overflow-hidden bg-[var(--cs-shell)] py-[12px] pr-[12px]">
-      {/* Signature Caelestia Left Vertical Shell Rail */}
       <LeftShellRail />
 
-      {/* Carved Rounded Canvas Viewport Cutout inside the Shell Bezel */}
       <div
         className={`os-squircle relative flex-1 overflow-hidden rounded-[28px] bg-[var(--cs-canvas)] ${
           mode === "free-pin" ? "cursor-crosshair" : ""
@@ -368,10 +360,8 @@ export default function App() {
             color="var(--cs-outline)"
           />
           <CommentPinsLayer />
-          <AgentCursorsLayer />
         </ReactFlow>
 
-        {/* Empty state when scoped to a fresh/unlinked conversation */}
         <AnimatePresence>
           {scopeToActiveConversation && visiblePrototypes.length === 0 && (
             <motion.div
@@ -385,7 +375,7 @@ export default function App() {
                   Lienzo limpio para este chat
                 </h3>
                 <p className="mt-1.5 text-[12px] leading-relaxed text-[var(--cs-ink-2)]">
-                  Escribe en la barra inferior o pídele a Antigravity que diseñe tu primer frame.
+                  Escribe abajo (o pega imágenes / fija referencias) para crear tu primer frame.
                 </p>
                 {prototypes.length > 0 && (
                   <button
@@ -419,11 +409,7 @@ export default function App() {
             setNewModalPos(null);
           }}
         />
-        <CreateSkillModal />
-        <CreateDesignSystemModal />
-        <ClarificationModal />
       </div>
-      {/* Full-width zero-height portal host inside #root so tooltips & dropdowns inherit Google Sans Flex without shrinking */}
       <div id="cs-portal-root" className="fixed left-0 top-0 z-[130] h-0 w-screen" />
     </div>
   );

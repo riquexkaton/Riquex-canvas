@@ -4,16 +4,9 @@ import crypto from "node:crypto";
 import {
   CanvasComment,
   CanvasCommentSchema,
-  ClarificationAnswer,
-  ClarificationSession,
-  ClarificationSessionSchema,
-  ClarificationStatus,
   CommentStatus,
-  CreateClarificationInput,
   CreateCommentInput,
   CreatePrototypeInput,
-  DesignSkillRef,
-  DesignSystemRef,
   PrototypeMeta,
   PrototypeMetaSchema,
   VIEWPORT_DIMENSIONS
@@ -70,85 +63,34 @@ export function buildSkeletonHtml(
         --cs-hue: 290;
         --cs-chroma: 0.0828;
         --cs-canvas: oklch(0.152 calc(var(--cs-chroma) * 0.24) var(--cs-hue));
-        --cs-secondary-container: oklch(0.30 calc(var(--cs-chroma) * 0.55) var(--cs-hue));
         --cs-ink: oklch(0.935 calc(var(--cs-chroma) * 0.22) var(--cs-hue));
         --cs-ink-2: oklch(0.72 calc(var(--cs-chroma) * 0.28) var(--cs-hue));
         --cs-primary: oklch(0.875 calc(var(--cs-chroma) * 1.15) var(--cs-hue));
       }
-
-      *, *::before, *::after {
-        box-sizing: border-box;
-        margin: 0;
-        padding: 0;
-      }
-
+      *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
       body {
         min-height: 100vh;
         display: grid;
         place-items: center;
         background-color: var(--cs-canvas);
         color: var(--cs-ink-2);
-        font-family: "Google Sans Flex", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
         padding: 24px;
         overflow: hidden;
         -webkit-font-smoothing: antialiased;
       }
-
-      .stage {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 22px;
-      }
-
-      .morph-ring {
-        width: ${stageSize}px;
-        height: ${stageSize}px;
-        display: grid;
-        place-items: center;
-      }
-
+      .stage { display: flex; flex-direction: column; align-items: center; gap: 22px; }
+      .morph-ring { width: ${stageSize}px; height: ${stageSize}px; display: grid; place-items: center; }
       @keyframes rq-morph-spin {
         0%   { transform: rotate(0deg) scale(1); }
-        20%  { transform: rotate(72deg) scale(0.95); }
-        40%  { transform: rotate(144deg) scale(1.02); }
-        60%  { transform: rotate(216deg) scale(0.96); }
-        80%  { transform: rotate(288deg) scale(1.01); }
+        50%  { transform: rotate(180deg) scale(1.02); }
         100% { transform: rotate(360deg) scale(1); }
       }
-
-      .morph-svg {
-        width: 88%;
-        height: 88%;
-        overflow: visible;
-        animation: rq-morph-spin 4.5s cubic-bezier(0.35, 0, 0.25, 1) infinite;
-      }
-
-      .morph-shape {
-        fill: var(--cs-primary);
-      }
-
-      .stage-meta {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 6px;
-        text-align: center;
-        max-width: 340px;
-      }
-
-      .stage-title {
-        font-size: 14px;
-        font-weight: 600;
-        letter-spacing: -0.015em;
-        color: var(--cs-ink);
-      }
-
-      .stage-subtitle {
-        font-size: 12px;
-        line-height: 1.45;
-        color: var(--cs-ink-2);
-      }
+      .morph-svg { width: 88%; height: 88%; overflow: visible; animation: rq-morph-spin 4.5s cubic-bezier(0.35, 0, 0.25, 1) infinite; }
+      .morph-shape { fill: var(--cs-primary); }
+      .stage-meta { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; max-width: 340px; }
+      .stage-title { font-size: 14px; font-weight: 600; letter-spacing: -0.015em; color: var(--cs-ink); }
+      .stage-subtitle { font-size: 12px; line-height: 1.45; color: var(--cs-ink-2); }
     </style>
   </head>
   <body>
@@ -156,33 +98,22 @@ export function buildSkeletonHtml(
       <div class="morph-ring" aria-hidden="true">
         <svg class="morph-svg" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
           <path class="morph-shape" d="${MORPH_SHAPES[0]}">
-            <animate
-              attributeName="d"
-              dur="4.5s"
-              repeatCount="indefinite"
-              calcMode="spline"
+            <animate attributeName="d" dur="4.5s" repeatCount="indefinite" calcMode="spline"
               keyTimes="0;0.2;0.4;0.6;0.8;1"
               keySplines="0.45 0 0.2 1;0.45 0 0.2 1;0.45 0 0.2 1;0.45 0 0.2 1;0.45 0 0.2 1"
-              values="${morphValues}"
-            />
+              values="${morphValues}" />
           </path>
         </svg>
       </div>
       <div class="stage-meta">
         <p class="stage-title">${escapeHtml(title)}</p>
-        <p class="stage-subtitle" id="rq-loader-subtitle">${escapeHtml(opts?.subtitle || "Generando diseño…")}</p>
+        <p class="stage-subtitle">${escapeHtml(opts?.subtitle || "Generando diseño…")}</p>
       </div>
     </main>
     <script>
       window.addEventListener("message", function (ev) {
         var d = ev.data;
-        if (!d || typeof d !== "object") return;
-        if (d.type === "rq:set-stage" && typeof d.label === "string") {
-          var sub = document.getElementById("rq-loader-subtitle");
-          if (sub) sub.textContent = d.label;
-          return;
-        }
-        if (d.type !== "rq:set-theme") return;
+        if (!d || typeof d !== "object" || d.type !== "rq:set-theme") return;
         var root = document.documentElement;
         if (typeof d.hue === "number") {
           root.style.setProperty("--cs-hue", String(((Math.round(d.hue) % 360) + 360) % 360));
@@ -215,10 +146,6 @@ export class CanvasStore {
   readonly canvasDir: string;
   readonly capturesDir: string;
   readonly commentsFile: string;
-  readonly clarificationsFile: string;
-  readonly designSystemDir: string;
-  readonly designSystemsDir: string;
-  readonly workspaceSkillsDir: string;
 
   constructor(workspaceDir: string) {
     this.workspaceDir = workspaceDir;
@@ -226,27 +153,15 @@ export class CanvasStore {
     this.canvasDir = path.join(workspaceDir, ".canvas");
     this.capturesDir = path.join(this.canvasDir, "captures");
     this.commentsFile = path.join(this.canvasDir, "comments.json");
-    this.clarificationsFile = path.join(this.canvasDir, "clarifications.json");
-    this.designSystemDir = path.join(workspaceDir, "design-system");
-    this.designSystemsDir = path.join(this.designSystemDir, "systems");
-    this.workspaceSkillsDir = path.join(this.canvasDir, "skills");
   }
 
   async init(): Promise<void> {
     await fs.mkdir(this.prototypesDir, { recursive: true });
     await fs.mkdir(this.capturesDir, { recursive: true });
-    await fs.mkdir(this.designSystemDir, { recursive: true });
-    await fs.mkdir(this.designSystemsDir, { recursive: true });
-    await fs.mkdir(this.workspaceSkillsDir, { recursive: true });
     try {
       await fs.access(this.commentsFile);
     } catch {
       await fs.writeFile(this.commentsFile, "[]\n", "utf-8");
-    }
-    try {
-      await fs.access(this.clarificationsFile);
-    } catch {
-      await fs.writeFile(this.clarificationsFile, "[]\n", "utf-8");
     }
   }
 
@@ -275,26 +190,34 @@ export class CanvasStore {
     return list.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
 
-  async getPrototype(id: string): Promise<PrototypeMeta | null> {
+  async getPrototype(
+    id: string,
+    fallbackConversationId?: string | null
+  ): Promise<PrototypeMeta | null> {
     const dir = this.prototypeDir(id);
     const metaPath = this.prototypeMetaPath(id);
     try {
       const raw = await fs.readFile(metaPath, "utf-8");
-      const parsed = PrototypeMetaSchema.parse(JSON.parse(raw));
-      return parsed;
+      return PrototypeMetaSchema.parse(JSON.parse(raw));
     } catch {
       try {
         await fs.access(path.join(dir, "index.html"));
+        const existing = await this.listPrototypesRaw(id);
+        const maxRight = existing.reduce((acc, p) => Math.max(acc, p.x + p.width), 0);
+        const x = existing.length === 0 ? 80 : maxRight + 100;
         const now = new Date().toISOString();
+        const title = id
+          .replace(/[-_]+/g, " ")
+          .replace(/\b\w/g, (c) => c.toUpperCase());
         const fallback: PrototypeMeta = {
           id,
-          title: id,
-          x: 80,
+          title,
+          x,
           y: 80,
           width: 1200,
           height: 780,
           viewport: "desktop",
-          linkedConversationId: null,
+          linkedConversationId: fallbackConversationId ?? null,
           generationStatus: "ready",
           createdAt: now,
           updatedAt: now
@@ -304,6 +227,25 @@ export class CanvasStore {
       } catch {
         return null;
       }
+    }
+  }
+
+  private async listPrototypesRaw(excludeId?: string): Promise<PrototypeMeta[]> {
+    try {
+      const entries = await fs.readdir(this.prototypesDir, { withFileTypes: true });
+      const list: PrototypeMeta[] = [];
+      for (const entry of entries) {
+        if (!entry.isDirectory() || entry.name === excludeId) continue;
+        try {
+          const raw = await fs.readFile(this.prototypeMetaPath(entry.name), "utf-8");
+          list.push(PrototypeMetaSchema.parse(JSON.parse(raw)));
+        } catch {
+          // ignore uninitialized folders
+        }
+      }
+      return list;
+    } catch {
+      return [];
     }
   }
 
@@ -339,9 +281,6 @@ export class CanvasStore {
       height,
       viewport: input.viewport,
       linkedConversationId: input.linkedConversationId ?? null,
-      designSkill: input.designSkill ?? null,
-      designSystem: input.designSystem ?? null,
-      lastAudit: null,
       generationStatus: input.generationStatus ?? "ready",
       generationLabel: input.generationLabel,
       createdAt: now,
@@ -377,9 +316,6 @@ export class CanvasStore {
         | "height"
         | "viewport"
         | "linkedConversationId"
-        | "designSkill"
-        | "designSystem"
-        | "lastAudit"
         | "generationStatus"
         | "generationLabel"
       >
@@ -408,8 +344,6 @@ export class CanvasStore {
         | "width"
         | "height"
         | "linkedConversationId"
-        | "designSkill"
-        | "designSystem"
         | "generationStatus"
         | "generationLabel"
       >
@@ -418,50 +352,15 @@ export class CanvasStore {
     const current = await this.getPrototype(id);
     if (!current) return null;
     await fs.writeFile(this.prototypeHtmlPath(id), html, "utf-8");
-    const nextAudit = current.lastAudit ? { ...current.lastAudit, stale: true } : current.lastAudit;
-    const nextGenerationStatus = metaPatch?.generationStatus ?? "ready";
-    const nextGenerationLabel =
-      nextGenerationStatus === "ready" ? undefined : metaPatch?.generationLabel;
+    const nextStatus = metaPatch?.generationStatus ?? "ready";
     return this.updatePrototype(id, {
       ...(metaPatch ?? {}),
-      generationStatus: nextGenerationStatus,
-      generationLabel: nextGenerationLabel,
-      lastAudit: nextAudit
+      generationStatus: nextStatus,
+      generationLabel: nextStatus === "ready" ? undefined : metaPatch?.generationLabel
     });
   }
 
-  async savePrototypeAsset(
-    id: string,
-    fileName: string,
-    data: Buffer
-  ): Promise<{ relativeUrl: string; absolutePath: string } | null> {
-    const proto = await this.getPrototype(id);
-    if (!proto) return null;
-    const cleanBase = path
-      .basename(fileName)
-      .replace(/[^a-zA-Z0-9._-]/g, "-")
-      .replace(/^-+/, "");
-    if (!cleanBase || cleanBase === "." || cleanBase === "..") {
-      throw new Error("Nombre de archivo inválido para el asset.");
-    }
-    const assetsDir = path.join(this.prototypeDir(id), "assets");
-    await fs.mkdir(assetsDir, { recursive: true });
-    const absPath = path.join(assetsDir, cleanBase);
-    await fs.writeFile(absPath, data);
-    return {
-      relativeUrl: `./assets/${cleanBase}`,
-      absolutePath: absPath.replace(/\\/g, "/")
-    };
-  }
-
-  async duplicatePrototype(
-    sourceId: string,
-    newTitle?: string,
-    overrides?: {
-      designSkill?: DesignSkillRef | null;
-      designSystem?: DesignSystemRef | null;
-    }
-  ): Promise<PrototypeMeta | null> {
+  async duplicatePrototype(sourceId: string, newTitle?: string): Promise<PrototypeMeta | null> {
     const source = await this.getPrototype(sourceId);
     if (!source) return null;
     const html = await fs.readFile(this.prototypeHtmlPath(sourceId), "utf-8").catch(() => "");
@@ -474,13 +373,7 @@ export class CanvasStore {
       height: source.height,
       x: source.x + source.width + 80,
       y: source.y,
-      linkedConversationId: source.linkedConversationId,
-      designSkill:
-        overrides?.designSkill !== undefined ? overrides.designSkill : source.designSkill ?? null,
-      designSystem:
-        overrides?.designSystem !== undefined
-          ? overrides.designSystem
-          : source.designSystem ?? null
+      linkedConversationId: source.linkedConversationId
     });
     const srcAssets = path.join(this.prototypeDir(sourceId), "assets");
     const dstAssets = path.join(this.prototypeDir(created.id), "assets");
@@ -488,7 +381,7 @@ export class CanvasStore {
       await fs.access(srcAssets);
       await fs.cp(srcAssets, dstAssets, { recursive: true, force: true });
     } catch {
-      // source has no assets/ directory
+      // no assets folder
     }
     return created;
   }
@@ -539,25 +432,9 @@ export class CanvasStore {
     let linkedConversationId: string | null = null;
     if (input.prototypeId) {
       const proto = await this.getPrototype(input.prototypeId);
-      linkedConversationId = proto?.linkedConversationId ?? null;
+      linkedConversationId = proto?.linkedConversationId ?? input.activeConversationId ?? null;
     } else if (input.activeConversationId) {
-      const prototypes = await this.listPrototypes();
-      const hasLinkedArtifact = prototypes.some(
-        (p) => p.linkedConversationId === input.activeConversationId
-      );
-      if (hasLinkedArtifact) {
-        linkedConversationId = input.activeConversationId;
-      }
-    }
-
-    let captureUrl: string | undefined;
-    let capturePath: string | undefined;
-    if (input.captureDataUrl?.startsWith("data:image/png;base64,")) {
-      const base64 = input.captureDataUrl.slice("data:image/png;base64,".length);
-      const fileName = `${id}.png`;
-      capturePath = path.join(this.capturesDir, fileName);
-      await fs.writeFile(capturePath, Buffer.from(base64, "base64"));
-      captureUrl = `/captures/${fileName}`;
+      linkedConversationId = input.activeConversationId;
     }
 
     const status: CommentStatus = !linkedConversationId
@@ -576,8 +453,6 @@ export class CanvasStore {
       body: input.body,
       status,
       dom: input.dom,
-      captureUrl,
-      capturePath,
       replies: [],
       createdAt: now,
       updatedAt: now
@@ -630,96 +505,36 @@ export class CanvasStore {
     return updated;
   }
 
+  async resolveActiveCommentsForPrototype(prototypeId: string): Promise<CanvasComment[]> {
+    const comments = await this.listComments();
+    const changed: CanvasComment[] = [];
+    const now = new Date().toISOString();
+    const next = comments.map((c) => {
+      if (
+        c.prototypeId === prototypeId &&
+        (c.status === "in_progress" || c.status === "queued")
+      ) {
+        const updated: CanvasComment = {
+          ...c,
+          status: "resolved",
+          updatedAt: now
+        };
+        changed.push(updated);
+        return updated;
+      }
+      return c;
+    });
+    if (changed.length > 0) {
+      await this.saveComments(next);
+    }
+    return changed;
+  }
+
   async deleteComment(id: string): Promise<boolean> {
     const comments = await this.listComments();
     const filtered = comments.filter((c) => c.id !== id);
     if (filtered.length === comments.length) return false;
     await this.saveComments(filtered);
-    return true;
-  }
-
-  // ── Interactive AI Design Clarifications ──
-
-  async listClarifications(): Promise<ClarificationSession[]> {
-    try {
-      const raw = await fs.readFile(this.clarificationsFile, "utf-8");
-      const arr = JSON.parse(raw);
-      if (!Array.isArray(arr)) return [];
-      const out: ClarificationSession[] = [];
-      for (const item of arr) {
-        const parsed = ClarificationSessionSchema.safeParse(item);
-        if (parsed.success) out.push(parsed.data);
-      }
-      return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    } catch {
-      return [];
-    }
-  }
-
-  private async saveClarifications(sessions: ClarificationSession[]): Promise<void> {
-    await fs.mkdir(this.canvasDir, { recursive: true });
-    await fs.writeFile(
-      this.clarificationsFile,
-      JSON.stringify(sessions.slice(0, 30), null, 2) + "\n",
-      "utf-8"
-    );
-  }
-
-  async getClarification(id: string): Promise<ClarificationSession | null> {
-    const all = await this.listClarifications();
-    return all.find((c) => c.id === id) ?? null;
-  }
-
-  async createClarification(
-    input: CreateClarificationInput
-  ): Promise<ClarificationSession> {
-    const now = new Date().toISOString();
-    const session: ClarificationSession = ClarificationSessionSchema.parse({
-      id: `clr_${crypto.randomBytes(5).toString("hex")}`,
-      title: input.title,
-      context: input.context,
-      targetKind: input.targetKind ?? "frame",
-      targetId: input.targetId ?? null,
-      conversationId: input.conversationId ?? null,
-      originalPrompt: input.originalPrompt,
-      designSkillId: input.designSkillId ?? null,
-      designSystemId: input.designSystemId ?? null,
-      questions: input.questions,
-      status: "pending",
-      answers: [],
-      createdAt: now,
-      updatedAt: now
-    });
-    const all = await this.listClarifications();
-    all.unshift(session);
-    await this.saveClarifications(all);
-    return session;
-  }
-
-  async updateClarification(
-    id: string,
-    patch: { status?: ClarificationStatus; answers?: ClarificationAnswer[] }
-  ): Promise<ClarificationSession | null> {
-    const all = await this.listClarifications();
-    const idx = all.findIndex((c) => c.id === id);
-    if (idx === -1) return null;
-    const current = all[idx];
-    const updated: ClarificationSession = {
-      ...current,
-      status: patch.status ?? current.status,
-      answers: patch.answers ?? current.answers,
-      updatedAt: new Date().toISOString()
-    };
-    all[idx] = updated;
-    await this.saveClarifications(all);
-    return updated;
-  }
-
-  async deleteClarification(id: string): Promise<boolean> {
-    const all = await this.listClarifications();
-    const filtered = all.filter((c) => c.id !== id);
-    if (filtered.length === all.length) return false;
-    await this.saveClarifications(filtered);
     return true;
   }
 }
