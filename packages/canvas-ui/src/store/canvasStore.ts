@@ -81,12 +81,6 @@ function readInitialConversationId(): string | null {
   return readHostConversationId() || localStorage.getItem("rq_active_conversation_id") || null;
 }
 
-function readInitialScopeToConversation(): boolean {
-  const saved = localStorage.getItem("rq_scope_conversation");
-  if (saved === "false") return false;
-  return true;
-}
-
 function readInitialHue(): number {
   const saved = Number(localStorage.getItem("rq_accent_hue"));
   if (Number.isFinite(saved) && saved >= 0 && saved <= 360) return saved;
@@ -108,11 +102,11 @@ export interface CanvasState {
   mode: CanvasMode;
   autoRun: boolean;
   activeConversationId: string | null;
-  scopeToActiveConversation: boolean;
   connected: boolean;
   agentapiAvailable: boolean;
   workspaceDir: string;
   reloadTokens: Record<string, number>;
+  contentHeights: Record<string, number>;
   livePinPositions: Record<string, Record<string, LivePinPosition>>;
   draftComment: DraftComment | null;
   selectedCommentId: string | null;
@@ -148,10 +142,10 @@ export interface CanvasState {
   setMode: (mode: CanvasMode) => void;
   setAutoRun: (autoRun: boolean) => void;
   setActiveConversationId: (id: string | null) => void;
-  setScopeToActiveConversation: (scoped: boolean) => void;
   upsertPrototype: (proto: PrototypeMeta) => void;
   removePrototype: (id: string) => void;
   bumpReload: (prototypeId: string) => void;
+  setContentHeight: (prototypeId: string, height: number) => void;
   upsertComment: (comment: CanvasComment) => void;
   removeComment: (id: string) => void;
   setLivePinPositions: (prototypeId: string, positions: Record<string, LivePinPosition>) => void;
@@ -188,11 +182,11 @@ export const useCanvasStore = create<CanvasState>()(
       mode: "move",
       autoRun: true,
       activeConversationId: readInitialConversationId(),
-      scopeToActiveConversation: readInitialScopeToConversation(),
       connected: false,
       agentapiAvailable: false,
       workspaceDir: "",
       reloadTokens: {},
+      contentHeights: {},
       livePinPositions: {},
       draftComment: null,
       selectedCommentId: null,
@@ -250,11 +244,6 @@ export const useCanvasStore = create<CanvasState>()(
         set({ activeConversationId: cleaned });
       },
 
-      setScopeToActiveConversation: (scopeToActiveConversation) => {
-        localStorage.setItem("rq_scope_conversation", String(scopeToActiveConversation));
-        set({ scopeToActiveConversation });
-      },
-
       upsertPrototype: (proto) =>
         set((state) => {
           const exists = state.prototypes.some((p) => p.id === proto.id);
@@ -268,11 +257,16 @@ export const useCanvasStore = create<CanvasState>()(
         }),
 
       removePrototype: (id) =>
-        set((state) => ({
-          prototypes: state.prototypes.filter((p) => p.id !== id),
-          comments: state.comments.filter((c) => c.prototypeId !== id),
-          selectedPrototypeIds: state.selectedPrototypeIds.filter((sid) => sid !== id)
-        })),
+        set((state) => {
+          const nextHeights = { ...state.contentHeights };
+          delete nextHeights[id];
+          return {
+            prototypes: state.prototypes.filter((p) => p.id !== id),
+            comments: state.comments.filter((c) => c.prototypeId !== id),
+            selectedPrototypeIds: state.selectedPrototypeIds.filter((sid) => sid !== id),
+            contentHeights: nextHeights
+          };
+        }),
 
       bumpReload: (prototypeId) =>
         set((state) => ({
@@ -281,6 +275,18 @@ export const useCanvasStore = create<CanvasState>()(
             [prototypeId]: (state.reloadTokens[prototypeId] ?? 0) + 1
           }
         })),
+
+      setContentHeight: (prototypeId, height) =>
+        set((state) => {
+          const clamped = Math.max(320, Math.min(16000, Math.round(height)));
+          if (state.contentHeights[prototypeId] === clamped) return state;
+          return {
+            contentHeights: {
+              ...state.contentHeights,
+              [prototypeId]: clamped
+            }
+          };
+        }),
 
       upsertComment: (comment) =>
         set((state) => {

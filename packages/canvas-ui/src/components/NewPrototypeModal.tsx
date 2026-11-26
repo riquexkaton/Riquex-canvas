@@ -37,6 +37,7 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
   const [title, setTitle] = useState("");
   const [brief, setBrief] = useState("");
   const [viewport, setViewport] = useState<Exclude<ViewportPreset, "custom">>("desktop");
+  const [interactive, setInteractive] = useState(true);
   const [creating, setCreating] = useState(false);
 
   useEffect(() => {
@@ -59,6 +60,7 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
             title: title.trim() || undefined,
             prompt: brief.trim(),
             viewport,
+            interactive,
             x: initialPos?.x,
             y: initialPos?.y,
             conversationId: activeConversationId
@@ -92,6 +94,7 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
         body: JSON.stringify({
           title: title.trim(),
           viewport,
+          interactive,
           x: initialPos?.x,
           y: initialPos?.y,
           linkedConversationId: activeConversationId
@@ -246,6 +249,41 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
                           />
                         )}
                         <span className="relative z-10">{v}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <span className="mb-1.5 block px-1 text-[11px] font-medium text-[var(--cs-ink-2)]">
+                  Vista del frame
+                </span>
+                <div className="grid grid-cols-2 gap-1 rounded-full bg-[var(--cs-surface)] p-1">
+                  {(
+                    [
+                      { id: true, label: "Interactivo (viewport)" },
+                      { id: false, label: "Estático (página completa)" }
+                    ] as const
+                  ).map((opt) => {
+                    const active = interactive === opt.id;
+                    return (
+                      <button
+                        key={String(opt.id)}
+                        type="button"
+                        onClick={() => setInteractive(opt.id)}
+                        className={`relative rounded-full py-1.5 text-[11px] font-medium transition-colors ${
+                          active ? "text-[var(--cs-on-primary)]" : "text-[var(--cs-ink-2)] hover:text-[var(--cs-ink)]"
+                        }`}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId="new-proto-interactive"
+                            transition={M3_SPRING_FAST}
+                            className="absolute inset-0 rounded-full bg-[var(--cs-primary)]"
+                          />
+                        )}
+                        <span className="relative z-10">{opt.label}</span>
                       </button>
                     );
                   })}

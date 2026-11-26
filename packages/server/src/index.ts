@@ -166,15 +166,6 @@ app.patch("/api/prototypes/:id", async (c) => {
     const vp = ViewportPresetSchema.safeParse(body.viewport);
     if (vp.success) patch.viewport = vp.data;
   }
-  if (body.linkedConversationId !== undefined) {
-    patch.linkedConversationId =
-      typeof body.linkedConversationId === "string" && body.linkedConversationId.trim()
-        ? body.linkedConversationId.trim()
-        : null;
-    if (patch.linkedConversationId) {
-      lastActiveConversationId = patch.linkedConversationId as string;
-    }
-  }
   const updated = await store.updatePrototype(id, patch);
   if (!updated) return c.json({ error: "Not found" }, 404);
   suppressPrototypeWatcher(id, 400);
@@ -372,40 +363,114 @@ app.post("/api/prompt", async (c) => {
     ? await store.getPrototype(selectedPrototypeId)
     : null;
 
-  let targetPrototype = null;
-  if (!selectedPrototype) {
+  const countMatch = prompt.match(
+    /\b([2-4]|dos|tres|cuatro)\s+(?:frames?|vistas?|pantallas?|versiones?|variantes?|dise[nñ]os?|propuestas?|opciones?|p[aá]ginas?)\b/i
+  );
+  const requestedCount = (() => {
+    if (!countMatch) return 1;
+    const t = countMatch[1].toLowerCase();
+    if (t === "dos" || t === "2") return 2;
+    if (t === "tres" || t === "3") return 3;
+    if (t === "cuatro" || t === "4") return 4;
+    return 1;
+  })();
+
+  const wantsInteractiveDerived = Boolean(
+    selectedPrototype &&
+      selectedPrototype.interactive === false &&
+      /\b(interactiv[oa]s?|din[aá]mic[oa]s?)\b/i.test(prompt) &&
+      /\b(crea|genera|haz|versi[oó]n|vista|frame|prototipo|convierte|pasa)\b/i.test(prompt)
+  );
+  const wantsStaticDerived = Boolean(
+    selectedPrototype &&
+      selectedPrototype.interactive !== false &&
+      /\b(est[aá]tic[oa]s?|no\s+interactiv[oa]s?)\b/i.test(prompt) &&
+      /\b(crea|genera|haz|versi[oó]n|vista|frame)\b/i.test(prompt)
+  );
+  const wantsNewDerived =
+    wantsInteractiveDerived ||
+    wantsStaticDerived ||
+    Boolean(
+      selectedPrototype &&
+        (requestedCount > 1 ||
+          /\b(crea(me)?|genera(me)?|haz(me)?)\s+(un|una|otra|otro|nuev[oa])\s+(versi[oó]n|vista|variante|variaci[oó]n|frame|pantalla|propuesta|opci[oó]n)\b/i.test(
+            prompt
+          ))
+    );
+
+  const shouldCreateNew = !selectedPrototype || wantsNewDerived;
+  const targetPrototypes = [];
+
+  if (shouldCreateNew) {
     const inferredViewport: "desktop" | "tablet" | "mobile" =
       requestedViewport.success && requestedViewport.data !== "custom"
         ? requestedViewport.data
-        : /\b(m[oó]vil|mobile|iphone|ios|android|pantalla\s+de\s+app|app\s+m[oó]vil)\b/i.test(prompt)
-          ? "mobile"
-          : "desktop";
+        : selectedPrototype && selectedPrototype.viewport !== "custom"
+          ? selectedPrototype.viewport
+          : /\b(m[oó]vil|mobile|iphone|ios|android|pantalla\s+de\s+app|app\s+m[oó]vil)\b/i.test(prompt)
+            ? "mobile"
+            : "desktop";
     const dims = VIEWPORT_DIMENSIONS[inferredViewport];
-    const frameTitle =
+    const isStaticPrompt =
+      /\b(no\s+interactiv[oa]s?|est[aá]tic[oa]s?|sin\s+interacci[oó]n|sin\s+interactividad|non-?interactive|static\s+frame|p[aá]gina\s+completa\s+est[aá]tica)\b/i.test(
+        prompt
+      );
+    const interactive = wantsInteractiveDerived
+      ? true
+      : wantsStaticDerived
+        ? false
+        : body?.interactive === false
+          ? false
+          : !isStaticPrompt;
+    const baseTitle =
       (typeof body?.title === "string" && body.title.trim()) ||
-      prompt.split(/\r?\n/)[0].replace(/\s+/g, " ").slice(0, 46).trim() ||
-      "Nuevo diseño";
+      (wantsInteractiveDerived && selectedPrototype
+        ? `${selectedPrototype.title} (Interactivo)`.slice(0, 46)
+        : wantsStaticDerived && selectedPrototype
+          ? `${selectedPrototype.title} (Estático)`.slice(0, 46)
+          : prompt.split(/\r?\n/)[0].replace(/\s+/g, " ").slice(0, 42).trim() || "Nuevo diseño");
 
-    targetPrototype = await store.createPrototype({
-      title: frameTitle,
-      description: prompt.slice(0, 160),
-      html: buildSkeletonHtml(frameTitle, {
-        subtitle: "Generando diseño…",
-        viewport: inferredViewport
-      }),
-      viewport: inferredViewport,
-      width: dims.width,
-      height: dims.height,
-      x: typeof body?.x === "number" ? body.x : undefined,
-      y: typeof body?.y === "number" ? body.y : undefined,
-      linkedConversationId: conversationId,
-      generationStatus: "generating",
-      generationLabel: "Generando…"
-    });
-    suppressPrototypeWatcher(targetPrototype.id, 400);
-    broadcast({ type: "prototype:updated", prototype: targetPrototype });
-    broadcast({ type: "canvas:focus", prototypeId: targetPrototype.id });
-  } else {
+    for (let i = 0; i < requestedCount; i++) {
+      const frameTitle = requestedCount > 1 ? `${baseTitle} (${i + 1}/${requestedCount})` : baseTitle;
+      const baseX =
+        typeof body?.x === "number"
+          ? body.x + i * (dims.width + 80)
+          : selectedPrototype && i === 0
+            ? selectedPrototype.x + selectedPrototype.width + 80
+            : undefined;
+      const baseY =
+        typeof body?.y === "number"
+          ? body.y
+          : selectedPrototype
+            ? selectedPrototype.y
+            : undefined;
+
+      const created = await store.createPrototype({
+        title: frameTitle,
+        description: prompt.slice(0, 160),
+        html: buildSkeletonHtml(frameTitle, {
+          subtitle: "Generando diseño…",
+          viewport: inferredViewport
+        }),
+        viewport: inferredViewport,
+        interactive,
+        width: dims.width,
+        height: dims.height,
+        x: baseX,
+        y: baseY,
+        linkedConversationId: conversationId,
+        generationStatus: "generating",
+        generationLabel: "Generando…"
+      });
+      suppressPrototypeWatcher(created.id, 400);
+      broadcast({ type: "prototype:updated", prototype: created });
+      targetPrototypes.push(created);
+    }
+
+    if (targetPrototypes.length > 0) {
+      broadcast({ type: "canvas:focus", prototypeId: targetPrototypes[0].id });
+    }
+  } else if (selectedPrototype) {
     const editing = await store.updatePrototype(selectedPrototype.id, {
       generationStatus: "generating",
       generationLabel: "Editando…"
@@ -420,30 +485,36 @@ app.post("/api/prompt", async (c) => {
     conversationId,
     prompt || "Usa las imágenes adjuntas como referencia visual.",
     {
-      selectedPrototype,
-      targetPrototype,
+      selectedPrototype: shouldCreateNew ? null : selectedPrototype,
+      sourcePrototype: wantsNewDerived ? selectedPrototype : null,
+      targetPrototype: targetPrototypes[0] ?? null,
+      targetPrototypes,
       attachments,
       curatedReferences
     }
   );
 
-  if (targetPrototype) {
+  if (targetPrototypes.length > 0) {
     if (!result.dispatched) {
-      await store.deletePrototype(targetPrototype.id);
-      broadcast({ type: "prototype:deleted", prototypeId: targetPrototype.id });
-      targetPrototype = null;
-    } else if (
-      result.conversationId &&
-      result.conversationId !== targetPrototype.linkedConversationId
-    ) {
+      for (const tp of targetPrototypes) {
+        await store.deletePrototype(tp.id);
+        broadcast({ type: "prototype:deleted", prototypeId: tp.id });
+      }
+      targetPrototypes.length = 0;
+    } else if (result.conversationId) {
       lastActiveConversationId = result.conversationId;
-      const linked = await store.updatePrototype(targetPrototype.id, {
-        linkedConversationId: result.conversationId
-      });
-      if (linked) {
-        targetPrototype = linked;
-        suppressPrototypeWatcher(linked.id, 400);
-        broadcast({ type: "prototype:updated", prototype: linked });
+      for (let i = 0; i < targetPrototypes.length; i++) {
+        const tp = targetPrototypes[i];
+        if (result.conversationId !== tp.linkedConversationId) {
+          const linked = await store.updatePrototype(tp.id, {
+            linkedConversationId: result.conversationId
+          });
+          if (linked) {
+            targetPrototypes[i] = linked;
+            suppressPrototypeWatcher(linked.id, 400);
+            broadcast({ type: "prototype:updated", prototype: linked });
+          }
+        }
       }
     }
   } else if (selectedPrototype && !result.dispatched) {
@@ -454,7 +525,10 @@ app.post("/api/prompt", async (c) => {
     if (reverted) broadcast({ type: "prototype:updated", prototype: reverted });
   }
 
-  return c.json({ ...result, prototype: targetPrototype }, result.dispatched ? 200 : 409);
+  return c.json(
+    { ...result, prototype: targetPrototypes[0] ?? null, prototypes: targetPrototypes },
+    result.dispatched ? 200 : 409
+  );
 });
 
 // On-demand Impeccable skill runner (invoked ONLY from Help drawer / slash command / element action)

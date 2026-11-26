@@ -3,8 +3,6 @@ import { AnimatePresence, motion } from "motion/react";
 import {
   AppWindow,
   Focus,
-  Link2,
-  Link2Off,
   Palette,
   Plus,
   Search,
@@ -39,7 +37,7 @@ const CATEGORIES: Array<{
   {
     id: "frames",
     title: "Frames y Sesión",
-    subtitle: "Prototipos y vínculo con el chat",
+    subtitle: "Frames de esta conversación",
     icon: AppWindow
   }
 ];
@@ -85,7 +83,6 @@ export function SettingsDrawer({ onNewPrototype }: SettingsDrawerProps) {
     showPins,
     prototypes,
     activeConversationId,
-    scopeToActiveConversation,
     useCuratedReferences,
     setSettingsOpen,
     setSettingsCategory,
@@ -93,9 +90,7 @@ export function SettingsDrawer({ onNewPrototype }: SettingsDrawerProps) {
     setAccent,
     setShowPins,
     setActiveConversationId,
-    setScopeToActiveConversation,
     setUseCuratedReferences,
-    upsertPrototype,
     removePrototype,
     requestFocusPrototype,
     showToast
@@ -109,7 +104,6 @@ export function SettingsDrawer({ onNewPrototype }: SettingsDrawerProps) {
       showPins: s.showPins,
       prototypes: s.prototypes,
       activeConversationId: s.activeConversationId,
-      scopeToActiveConversation: s.scopeToActiveConversation,
       useCuratedReferences: s.useCuratedReferences,
       setSettingsOpen: s.setSettingsOpen,
       setSettingsCategory: s.setSettingsCategory,
@@ -117,9 +111,7 @@ export function SettingsDrawer({ onNewPrototype }: SettingsDrawerProps) {
       setAccent: s.setAccent,
       setShowPins: s.setShowPins,
       setActiveConversationId: s.setActiveConversationId,
-      setScopeToActiveConversation: s.setScopeToActiveConversation,
       setUseCuratedReferences: s.setUseCuratedReferences,
-      upsertPrototype: s.upsertPrototype,
       removePrototype: s.removePrototype,
       requestFocusPrototype: s.requestFocusPrototype,
       showToast: s.showToast
@@ -130,20 +122,14 @@ export function SettingsDrawer({ onNewPrototype }: SettingsDrawerProps) {
   const currentHex = accentToPreviewHex(accentHue, accentIntensity);
 
   const filteredPrototypes = useMemo(() => {
-    if (!q) return prototypes;
-    return prototypes.filter(
+    const scoped = activeConversationId
+      ? prototypes.filter((p) => p.linkedConversationId === activeConversationId)
+      : [];
+    if (!q) return scoped;
+    return scoped.filter(
       (p) => p.title.toLowerCase().includes(q) || p.id.toLowerCase().includes(q)
     );
-  }, [prototypes, q]);
-
-  const patchPrototype = async (id: string, patch: Partial<PrototypeMeta>) => {
-    const res = await apiFetch(`api/prototypes/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch)
-    });
-    if (res.ok) upsertPrototype((await res.json()) as PrototypeMeta);
-  };
+  }, [prototypes, activeConversationId, q]);
 
   const deletePrototype = (proto: PrototypeMeta) => {
     useCanvasStore.getState().setDialog({
@@ -406,20 +392,6 @@ export function SettingsDrawer({ onNewPrototype }: SettingsDrawerProps) {
                           ariaLabel="Mostrar pines"
                         />
                       </div>
-
-                      <div className="h-px bg-[var(--cs-outline)]/40" />
-
-                      <div className="flex items-center justify-between gap-3">
-                        <div>
-                          <div className="text-[13px] font-medium text-[var(--cs-ink)]">Filtrar frames del chat actual</div>
-                          <div className="text-[11px] text-[var(--cs-ink-2)]">Muestra solo los frames vinculados a esta conversación</div>
-                        </div>
-                        <ToggleSwitch
-                          checked={scopeToActiveConversation}
-                          onChange={() => setScopeToActiveConversation(!scopeToActiveConversation)}
-                          ariaLabel="Filtrar por chat actual"
-                        />
-                      </div>
                     </div>
                   </>
                 ) : (
@@ -487,18 +459,6 @@ export function SettingsDrawer({ onNewPrototype }: SettingsDrawerProps) {
                               className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
                             >
                               <Focus className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              title={p.linkedConversationId ? "Desvincular" : "Vincular al chat"}
-                              onClick={() =>
-                                void patchPrototype(p.id, {
-                                  linkedConversationId: p.linkedConversationId ? null : activeConversationId
-                                })
-                              }
-                              className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-primary)]"
-                            >
-                              {p.linkedConversationId ? <Link2Off className="h-3.5 w-3.5" /> : <Link2 className="h-3.5 w-3.5" />}
                             </button>
                             <button
                               type="button"

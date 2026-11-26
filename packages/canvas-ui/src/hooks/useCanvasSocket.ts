@@ -191,11 +191,25 @@ export function useCanvasSocket() {
         });
       } else if (data.type === "rq:pin-positions") {
         store.setLivePinPositions(String(data.prototypeId), data.positions || {});
+      } else if (data.type === "rq:content-height") {
+        const prototypeId = String(data.prototypeId);
+        const canvasIframe = document.querySelector<HTMLIFrameElement>(
+          `iframe[data-prototype-id="${prototypeId}"]`
+        );
+        if (
+          canvasIframe?.contentWindow &&
+          event.source === canvasIframe.contentWindow &&
+          typeof data.height === "number" &&
+          Number.isFinite(data.height)
+        ) {
+          store.setContentHeight(prototypeId, data.height);
+        }
       } else if (data.type === "rq:bridge-ready") {
         const prototypeId = String(data.prototypeId);
         const iframe = resolveIframe(prototypeId);
         if (iframe?.contentWindow && event.source === iframe.contentWindow) {
           const isPlayer = iframe.hasAttribute("data-player-prototype-id");
+          const proto = store.prototypes.find((p) => p.id === prototypeId);
           const bridgeMode = isPlayer
             ? store.mode === "pick"
               ? "pick"
@@ -211,6 +225,16 @@ export function useCanvasSocket() {
             { type: "rq:set-theme", hue: store.accentHue, intensity: store.accentIntensity },
             "*"
           );
+          if (!isPlayer) {
+            iframe.contentWindow.postMessage(
+              {
+                type: "rq:set-full-height",
+                enabled: proto?.interactive === false && proto?.generationStatus !== "generating",
+                baseViewportHeight: proto?.height ?? 780
+              },
+              "*"
+            );
+          }
           const selectors = store.comments
             .filter((c) => c.prototypeId === prototypeId && c.dom?.selector)
             .map((c) => ({ commentId: c.id, selector: c.dom!.selector }));

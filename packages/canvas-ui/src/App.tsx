@@ -40,12 +40,12 @@ export default function App() {
 
   const {
     prototypes,
+    contentHeights,
     mode,
     accentHue,
     accentIntensity,
     selectedPrototypeIds,
     activeConversationId,
-    scopeToActiveConversation,
     focusRequestId,
     setMode,
     setDraftComment,
@@ -63,12 +63,12 @@ export default function App() {
   } = useCanvasStore(
     useShallow((s) => ({
       prototypes: s.prototypes,
+      contentHeights: s.contentHeights,
       mode: s.mode,
       accentHue: s.accentHue,
       accentIntensity: s.accentIntensity,
       selectedPrototypeIds: s.selectedPrototypeIds,
       activeConversationId: s.activeConversationId,
-      scopeToActiveConversation: s.scopeToActiveConversation,
       focusRequestId: s.focusRequestId,
       setMode: s.setMode,
       setDraftComment: s.setDraftComment,
@@ -189,23 +189,28 @@ export default function App() {
   }, [focusRequestId, fitView, requestFocusPrototype]);
 
   const visiblePrototypes = useMemo(() => {
-    if (scopeToActiveConversation && activeConversationId) {
-      return prototypes.filter((p) => p.linkedConversationId === activeConversationId);
-    }
-    return prototypes;
-  }, [prototypes, scopeToActiveConversation, activeConversationId]);
+    if (!activeConversationId) return [];
+    return prototypes.filter((p) => p.linkedConversationId === activeConversationId);
+  }, [prototypes, activeConversationId]);
 
   const nodes: ArtboardFlowNode[] = useMemo(
     () =>
-      visiblePrototypes.map((proto) => ({
-        id: proto.id,
-        type: "artboard",
-        position: { x: proto.x, y: proto.y },
-        selected: selectedPrototypeIds.includes(proto.id),
-        data: { prototype: proto },
-        style: { width: proto.width + 16, height: proto.height + 46 }
-      })),
-    [visiblePrototypes, selectedPrototypeIds]
+      visiblePrototypes.map((proto) => {
+        const measured = contentHeights[proto.id];
+        const effectiveHeight =
+          proto.interactive === false && proto.generationStatus !== "generating" && measured
+            ? Math.max(320, measured)
+            : proto.height;
+        return {
+          id: proto.id,
+          type: "artboard",
+          position: { x: proto.x, y: proto.y },
+          selected: selectedPrototypeIds.includes(proto.id),
+          data: { prototype: proto },
+          style: { width: proto.width + 16, height: effectiveHeight + 46 }
+        };
+      }),
+    [visiblePrototypes, selectedPrototypeIds, contentHeights]
   );
 
   const handleNodesChange: OnNodesChange<ArtboardFlowNode> = useCallback(
@@ -363,7 +368,7 @@ export default function App() {
         </ReactFlow>
 
         <AnimatePresence>
-          {scopeToActiveConversation && visiblePrototypes.length === 0 && (
+          {visiblePrototypes.length === 0 && (
             <motion.div
               initial={{ opacity: 0, scale: 0.96 }}
               animate={{ opacity: 1, scale: 1 }}
@@ -377,15 +382,6 @@ export default function App() {
                 <p className="mt-1.5 text-[12px] leading-relaxed text-[var(--cs-ink-2)]">
                   Escribe abajo (o pega imágenes / fija referencias) para crear tu primer frame.
                 </p>
-                {prototypes.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => useCanvasStore.getState().setScopeToActiveConversation(false)}
-                    className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-[var(--cs-surface)] px-3.5 py-1.5 text-[11px] font-medium text-[var(--cs-ink-2)] transition hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
-                  >
-                    Ver todos los frames ({prototypes.length})
-                  </button>
-                )}
               </div>
             </motion.div>
           )}

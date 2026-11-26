@@ -179,30 +179,30 @@ export function InteractivePlayerModal() {
           {/* Welded Top Caelestia Control Notch for Interactive Play Mode */}
           <div className="pointer-events-none absolute left-0 right-0 top-0 z-50 flex justify-center">
             <motion.div
-              initial={{ y: -24, opacity: 0 }}
+              initial={{ y: -40, opacity: 0 }}
               animate={{
                 y: isNotchVisible ? 0 : -46,
                 opacity: isNotchVisible ? 1 : 0
               }}
-              exit={{ y: -20, opacity: 0 }}
-              transition={M3_SPRING_SPATIAL}
+              exit={{ y: -40, opacity: 0 }}
+              transition={{ duration: 0.2, ease: [0.2, 0, 0, 1] }}
               onMouseLeave={() => {
                 if (notchHidden) setNotchPeeking(false);
               }}
-              className={`${isNotchVisible ? "pointer-events-auto" : "pointer-events-none"} relative`}
+              className={`${isNotchVisible ? "pointer-events-auto" : "pointer-events-none"} relative -mt-[1px]`}
             >
               <ConcaveCorner
                 position="top-left"
                 size={16}
-                className="absolute -left-[16px] -top-[1px]"
+                className="absolute -left-[16px] top-0"
               />
               <ConcaveCorner
                 position="top-right"
                 size={16}
-                className="absolute -right-[16px] -top-[1px]"
+                className="absolute -right-[16px] top-0"
               />
 
-              <div className="os-squircle flex h-[40px] items-center gap-2 rounded-b-[20px] bg-[var(--cs-shell)] px-3">
+              <div className="os-squircle flex h-[41px] items-center gap-2 rounded-b-[20px] bg-[var(--cs-shell)] px-3 pt-[1px]">
                 {/* Frame Title */}
                 <div className="flex max-w-[180px] items-center gap-2 pr-1">
                   <AppWindow className="h-3.5 w-3.5 shrink-0 text-[var(--cs-primary)]" />

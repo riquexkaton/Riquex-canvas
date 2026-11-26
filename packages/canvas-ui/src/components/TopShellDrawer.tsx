@@ -65,7 +65,6 @@ export function TopShellDrawer() {
     prototypes,
     comments,
     activeConversationId,
-    scopeToActiveConversation,
     toast,
     setTopDrawerTab,
     setAutoRun,
@@ -82,7 +81,6 @@ export function TopShellDrawer() {
       prototypes: s.prototypes,
       comments: s.comments,
       activeConversationId: s.activeConversationId,
-      scopeToActiveConversation: s.scopeToActiveConversation,
       toast: s.toast,
       setTopDrawerTab: s.setTopDrawerTab,
       setAutoRun: s.setAutoRun,
@@ -95,21 +93,20 @@ export function TopShellDrawer() {
   );
 
   const isOpen = topDrawerTab !== null;
-  const scopedProtoIds =
-    scopeToActiveConversation && activeConversationId
-      ? new Set(
-          prototypes
-            .filter((p) => p.linkedConversationId === activeConversationId)
-            .map((p) => p.id)
-        )
-      : null;
-  const visibleComments = scopedProtoIds
+  const scopedProtoIds = activeConversationId
+    ? new Set(
+        prototypes
+          .filter((p) => p.linkedConversationId === activeConversationId)
+          .map((p) => p.id)
+      )
+    : new Set<string>();
+  const visibleComments = activeConversationId
     ? comments.filter(
         (c) =>
           c.linkedConversationId === activeConversationId ||
           (c.prototypeId !== null && scopedProtoIds.has(c.prototypeId))
       )
-    : comments;
+    : [];
 
   const workingCount = visibleComments.filter(
     (c) => c.status === "in_progress" || c.status === "queued"

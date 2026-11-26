@@ -9,7 +9,6 @@ export function CommentPinsLayer() {
     showPins,
     selectedCommentId,
     activeConversationId,
-    scopeToActiveConversation,
     setSelectedCommentId
   } = useCanvasStore(
     useShallow((s) => ({
@@ -17,7 +16,6 @@ export function CommentPinsLayer() {
       showPins: s.showPins,
       selectedCommentId: s.selectedCommentId,
       activeConversationId: s.activeConversationId,
-      scopeToActiveConversation: s.scopeToActiveConversation,
       setSelectedCommentId: s.setSelectedCommentId
     }))
   );
@@ -26,12 +24,10 @@ export function CommentPinsLayer() {
     () =>
       allComments.filter((c) => {
         if (c.anchorType !== "canvas") return false;
-        if (scopeToActiveConversation && activeConversationId) {
-          return c.linkedConversationId === activeConversationId;
-        }
-        return true;
+        if (!activeConversationId) return false;
+        return c.linkedConversationId === activeConversationId;
       }),
-    [allComments, scopeToActiveConversation, activeConversationId]
+    [allComments, activeConversationId]
   );
 
   if (!showPins || freeComments.length === 0) return null;

@@ -88,9 +88,6 @@ export function buildSkeletonHtml(
       }
       .morph-svg { width: 88%; height: 88%; overflow: visible; animation: rq-morph-spin 4.5s cubic-bezier(0.35, 0, 0.25, 1) infinite; }
       .morph-shape { fill: var(--cs-primary); }
-      .stage-meta { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; max-width: 340px; }
-      .stage-title { font-size: 14px; font-weight: 600; letter-spacing: -0.015em; color: var(--cs-ink); }
-      .stage-subtitle { font-size: 12px; line-height: 1.45; color: var(--cs-ink-2); }
     </style>
   </head>
   <body>
@@ -104,10 +101,6 @@ export function buildSkeletonHtml(
               values="${morphValues}" />
           </path>
         </svg>
-      </div>
-      <div class="stage-meta">
-        <p class="stage-title">${escapeHtml(title)}</p>
-        <p class="stage-subtitle">${escapeHtml(opts?.subtitle || "Generando diseño…")}</p>
       </div>
     </main>
     <script>
@@ -138,6 +131,25 @@ function slugify(input: string): string {
     .replace(/^-+|-+$/g, "")
     .slice(0, 40);
   return base || `proto-${crypto.randomBytes(3).toString("hex")}`;
+}
+
+export function detectInteractiveFromHtml(html: string): boolean | undefined {
+  const head = html.slice(0, 2000);
+  if (
+    /name=["']rq-interactive["'][^>]*content=["']false["']/i.test(head) ||
+    /content=["']false["'][^>]*name=["']rq-interactive["']/i.test(head) ||
+    /data-rq-interactive=["']false["']/i.test(head)
+  ) {
+    return false;
+  }
+  if (
+    /name=["']rq-interactive["'][^>]*content=["']true["']/i.test(head) ||
+    /content=["']true["'][^>]*name=["']rq-interactive["']/i.test(head) ||
+    /data-rq-interactive=["']true["']/i.test(head)
+  ) {
+    return true;
+  }
+  return undefined;
 }
 
 export class CanvasStore {
@@ -201,7 +213,9 @@ export class CanvasStore {
       return PrototypeMetaSchema.parse(JSON.parse(raw));
     } catch {
       try {
-        await fs.access(path.join(dir, "index.html"));
+        const htmlPath = path.join(dir, "index.html");
+        const htmlContent = await fs.readFile(htmlPath, "utf-8");
+        const detectedInteractive = detectInteractiveFromHtml(htmlContent);
         const existing = await this.listPrototypesRaw(id);
         const maxRight = existing.reduce((acc, p) => Math.max(acc, p.x + p.width), 0);
         const x = existing.length === 0 ? 80 : maxRight + 100;
@@ -217,6 +231,7 @@ export class CanvasStore {
           width: 1200,
           height: 780,
           viewport: "desktop",
+          interactive: detectedInteractive ?? true,
           linkedConversationId: fallbackConversationId ?? null,
           generationStatus: "ready",
           createdAt: now,
@@ -280,6 +295,7 @@ export class CanvasStore {
       width,
       height,
       viewport: input.viewport,
+      interactive: input.interactive ?? true,
       linkedConversationId: input.linkedConversationId ?? null,
       generationStatus: input.generationStatus ?? "ready",
       generationLabel: input.generationLabel,
@@ -315,6 +331,7 @@ export class CanvasStore {
         | "width"
         | "height"
         | "viewport"
+        | "interactive"
         | "linkedConversationId"
         | "generationStatus"
         | "generationLabel"
@@ -369,6 +386,7 @@ export class CanvasStore {
       description: source.description,
       html,
       viewport: source.viewport,
+      interactive: source.interactive,
       width: source.width,
       height: source.height,
       x: source.x + source.width + 80,

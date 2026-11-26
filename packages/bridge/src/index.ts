@@ -16,6 +16,85 @@ let prototypeId =
 let trackedSelectors: TrackedSelector[] = [];
 let hoveredEl: Element | null = null;
 let hasPositionedOverlay = false;
+let fullHeightEnabled = false;
+let baseViewportHeight = 780;
+let lastEmittedHeight = 0;
+let bodyResizeObserver: ResizeObserver | null = null;
+let fullHeightStyleTag: HTMLStyleElement | null = null;
+
+function applyFullHeightCss() {
+  if (fullHeightEnabled) {
+    if (!fullHeightStyleTag) {
+      fullHeightStyleTag = document.createElement("style");
+      fullHeightStyleTag.setAttribute(BRIDGE_ATTR, "true");
+    }
+    fullHeightStyleTag.textContent = `
+      html, body {
+        height: auto !important;
+        min-height: 0 !important;
+        overflow-y: hidden !important;
+      }
+      .h-screen, .h-dvh, .h-svh, .h-lvh {
+        height: ${baseViewportHeight}px !important;
+      }
+      .min-h-screen, .min-h-dvh, .min-h-svh, .min-h-lvh {
+        min-height: ${baseViewportHeight}px !important;
+      }
+    `;
+    if (!fullHeightStyleTag.isConnected && document.head) {
+      document.head.appendChild(fullHeightStyleTag);
+    }
+    window.scrollTo(0, 0);
+  } else if (fullHeightStyleTag && fullHeightStyleTag.isConnected) {
+    fullHeightStyleTag.remove();
+  }
+}
+
+function measureAndEmitHeight(force = false) {
+  if (!fullHeightEnabled) return;
+  if (!document.body || document.querySelector('[data-rq-loader="true"]')) return;
+
+  const bodyRectHeight = document.body.getBoundingClientRect().height;
+  let maxBottom = bodyRectHeight;
+  for (const child of Array.from(document.body.children)) {
+    if (child.getAttribute(BRIDGE_ATTR) === "true") continue;
+    const rect = child.getBoundingClientRect();
+    const bottom = rect.bottom + window.scrollY;
+    if (Number.isFinite(bottom) && bottom > maxBottom) {
+      maxBottom = bottom;
+    }
+  }
+
+  const rawHeight = Math.max(bodyRectHeight, maxBottom, document.body.scrollHeight || 0);
+  const height = Math.max(320, Math.min(16000, Math.ceil(rawHeight)));
+
+  if (force || Math.abs(height - lastEmittedHeight) >= 2) {
+    lastEmittedHeight = height;
+    window.parent.postMessage({ type: "rq:content-height", prototypeId, height }, "*");
+  }
+}
+
+function setFullHeightMode(enabled: boolean, viewportHeight?: number) {
+  fullHeightEnabled = enabled;
+  if (typeof viewportHeight === "number" && viewportHeight >= 200) {
+    baseViewportHeight = Math.round(viewportHeight);
+  }
+  applyFullHeightCss();
+
+  if (bodyResizeObserver) {
+    bodyResizeObserver.disconnect();
+    bodyResizeObserver = null;
+  }
+
+  if (fullHeightEnabled && document.body) {
+    bodyResizeObserver = new ResizeObserver(() => measureAndEmitHeight(false));
+    bodyResizeObserver.observe(document.body);
+    measureAndEmitHeight(true);
+    window.setTimeout(() => measureAndEmitHeight(false), 100);
+    window.setTimeout(() => measureAndEmitHeight(false), 350);
+    window.setTimeout(() => measureAndEmitHeight(false), 900);
+  }
+}
 
 // Preserve scroll position smoothly across fast reloads
 const scrollKey = `rq_scroll_${prototypeId}`;
@@ -384,8 +463,18 @@ window.addEventListener("message", (event) => {
     if (typeof data.hue === "number") themeHue = data.hue;
     if (typeof data.intensity === "number") themeIntensity = data.intensity;
     applyThemeToOverlays();
+  } else if (data.type === "rq:set-full-height") {
+    setFullHeightMode(Boolean(data.enabled), data.baseViewportHeight);
   }
 });
+
+window.addEventListener(
+  "load",
+  () => {
+    if (fullHeightEnabled) measureAndEmitHeight(false);
+  },
+  { once: true }
+);
 
 window.addEventListener("resize", () => emitPinPositions(), { passive: true });
 

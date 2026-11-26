@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { NodeResizer, type Node, type NodeProps } from "@xyflow/react";
-import { AppWindow, Link2, Link2Off, Loader2, MoreHorizontal, Play } from "lucide-react";
+import { AppWindow, Layers, Loader2, MoreHorizontal, Play } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { CanvasComment, PrototypeMeta } from "@riquex/shared";
 import { useCanvasStore } from "../store/canvasStore";
@@ -15,6 +15,15 @@ export type ArtboardNodeData = {
 };
 
 export type ArtboardFlowNode = Node<ArtboardNodeData, "artboard">;
+
+const MORPH_SHAPES = [
+  "M84.0 50.0 C84.0 52.9 83.6 56.0 82.8 58.8 C82.1 61.6 80.9 64.5 79.4 67.0 C78.0 69.5 76.1 72.0 74.0 74.0 C72.0 76.1 69.5 78.0 67.0 79.4 C64.5 80.9 61.6 82.1 58.8 82.8 C56.0 83.6 52.9 84.0 50.0 84.0 C47.1 84.0 44.0 83.6 41.2 82.8 C38.4 82.1 35.5 80.9 33.0 79.4 C30.5 78.0 28.0 76.1 26.0 74.0 C23.9 72.0 22.0 69.5 20.6 67.0 C19.1 64.5 17.9 61.6 17.2 58.8 C16.4 56.0 16.0 52.9 16.0 50.0 C16.0 47.1 16.4 44.0 17.2 41.2 C17.9 38.4 19.1 35.5 20.6 33.0 C22.0 30.5 23.9 28.0 26.0 26.0 C28.0 23.9 30.5 22.0 33.0 20.6 C35.5 19.1 38.4 17.9 41.2 17.2 C44.0 16.4 47.1 16.0 50.0 16.0 C52.9 16.0 56.0 16.4 58.8 17.2 C61.6 17.9 64.5 19.1 67.0 20.6 C69.5 22.0 72.0 23.9 74.0 26.0 C76.1 28.0 78.0 30.5 79.4 33.0 C80.9 35.5 82.1 38.4 82.8 41.2 C83.6 44.0 84.0 47.1 84.0 50.0 Z",
+  "M88.2 50.0 C88.2 53.0 85.8 56.7 83.4 59.0 C81.0 61.2 76.5 62.4 73.7 63.7 C71.0 65.0 68.5 65.2 66.8 66.8 C65.2 68.5 65.0 71.0 63.7 73.7 C62.4 76.5 61.2 81.0 59.0 83.4 C56.7 85.8 53.0 88.2 50.0 88.2 C47.0 88.2 43.3 85.8 41.0 83.4 C38.8 81.0 37.6 76.5 36.3 73.7 C35.0 71.0 34.8 68.5 33.2 66.8 C31.5 65.2 29.0 65.0 26.3 63.7 C23.5 62.4 19.0 61.2 16.6 59.0 C14.2 56.7 11.8 53.0 11.8 50.0 C11.8 47.0 14.2 43.3 16.6 41.0 C19.0 38.8 23.5 37.6 26.3 36.3 C29.0 35.0 31.5 34.8 33.2 33.2 C34.8 31.5 35.0 29.0 36.3 26.3 C37.6 23.5 38.8 19.0 41.0 16.6 C43.3 14.2 47.0 11.8 50.0 11.8 C53.0 11.8 56.7 14.2 59.0 16.6 C61.2 19.0 62.4 23.5 63.7 26.3 C65.0 29.0 65.2 31.5 66.8 33.2 C68.5 34.8 71.0 35.0 73.7 36.3 C76.5 37.6 81.0 38.8 83.4 41.0 C85.8 43.3 88.2 47.0 88.2 50.0 Z",
+  "M80.2 50.0 C80.2 52.8 80.9 55.3 81.0 58.3 C81.2 61.3 81.8 64.9 81.1 67.9 C80.4 71.0 78.9 74.5 76.7 76.7 C74.5 78.9 71.0 80.4 68.0 81.1 C64.9 81.8 61.3 81.2 58.3 81.0 C55.3 80.9 52.8 80.2 50.0 80.2 C47.2 80.2 44.7 80.9 41.7 81.0 C38.7 81.2 35.1 81.8 32.1 81.1 C29.0 80.4 25.5 78.9 23.3 76.7 C21.1 74.5 19.6 71.0 18.9 67.9 C18.2 64.9 18.8 61.3 19.0 58.3 C19.1 55.3 19.8 52.8 19.8 50.0 C19.8 47.2 19.1 44.7 19.0 41.7 C18.8 38.7 18.2 35.1 18.9 32.0 C19.6 29.0 21.1 25.5 23.3 23.3 C25.5 21.1 29.0 19.6 32.0 18.9 C35.1 18.2 38.7 18.8 41.7 19.0 C44.7 19.1 47.2 19.8 50.0 19.8 C52.8 19.8 55.3 19.1 58.3 19.0 C61.3 18.8 64.9 18.2 68.0 18.9 C71.0 19.6 74.5 21.1 76.7 23.3 C78.9 25.5 80.4 29.0 81.1 32.0 C81.8 35.1 81.2 38.7 81.0 41.7 C80.9 44.7 80.2 47.2 80.2 50.0 Z",
+  "M88.1 50.0 C88.1 52.8 83.9 56.2 81.4 58.4 C78.9 60.7 74.7 61.0 73.3 63.4 C71.9 65.9 73.7 69.7 73.0 73.0 C72.3 76.2 71.5 81.6 69.1 83.0 C66.6 84.4 61.6 82.4 58.4 81.4 C55.2 80.4 52.8 76.9 50.0 76.9 C47.2 76.9 44.8 80.4 41.6 81.4 C38.4 82.4 33.4 84.4 31.0 83.0 C28.5 81.6 27.7 76.2 27.0 73.0 C26.3 69.7 28.1 65.9 26.7 63.4 C25.3 61.0 21.1 60.7 18.6 58.4 C16.1 56.2 11.9 52.8 11.9 50.0 C11.9 47.2 16.1 43.8 18.6 41.6 C21.1 39.3 25.3 39.0 26.7 36.5 C28.1 34.1 26.3 30.3 27.0 27.0 C27.7 23.8 28.5 18.4 30.9 17.0 C33.4 15.6 38.4 17.6 41.6 18.6 C44.8 19.6 47.2 23.1 50.0 23.1 C52.8 23.1 55.2 19.6 58.4 18.6 C61.6 17.6 66.6 15.6 69.1 17.0 C71.5 18.4 72.3 23.8 73.0 27.0 C73.7 30.3 71.9 34.1 73.3 36.5 C74.7 39.0 78.9 39.3 81.4 41.6 C83.9 43.8 88.1 47.2 88.1 50.0 Z",
+  "M87.9 50.0 C87.9 53.1 86.6 56.7 84.8 59.3 C83.0 61.9 79.9 64.1 77.3 65.8 C74.7 67.4 71.5 68.1 69.1 69.1 C66.6 70.1 64.6 70.6 62.6 71.7 C60.5 72.9 59.1 74.4 57.0 76.1 C54.9 77.7 52.7 80.0 50.0 81.5 C47.3 83.0 43.8 84.6 40.7 84.8 C37.5 85.0 33.7 84.4 31.1 82.8 C28.4 81.3 25.9 78.3 24.5 75.5 C23.1 72.6 22.8 68.8 22.7 65.8 C22.6 62.7 23.6 59.6 23.9 57.0 C24.3 54.4 24.9 52.3 24.9 50.0 C24.9 47.7 24.3 45.6 23.9 43.0 C23.6 40.4 22.6 37.3 22.7 34.2 C22.8 31.2 23.1 27.4 24.5 24.5 C25.9 21.7 28.4 18.7 31.0 17.2 C33.7 15.6 37.5 15.0 40.7 15.2 C43.8 15.4 47.3 17.0 50.0 18.5 C52.7 20.0 54.9 22.3 57.0 23.9 C59.1 25.6 60.5 27.1 62.6 28.3 C64.6 29.4 66.6 29.9 69.1 30.9 C71.5 31.9 74.7 32.6 77.3 34.2 C79.9 35.9 83.0 38.1 84.8 40.7 C86.6 43.3 87.9 46.9 87.9 50.0 Z"
+];
+const MORPH_VALUES = [...MORPH_SHAPES, MORPH_SHAPES[0]].join(";");
 
 function pinToneClass(status: CanvasComment["status"], selected: boolean): string {
   if (selected) {
@@ -42,9 +51,9 @@ export const ArtboardNode = memo(function ArtboardNode({
     showPins,
     allComments,
     reloadToken,
+    contentHeight,
     livePositions,
     selectedCommentId,
-    activeConversationId,
     isAnyGenerating,
     setMode,
     setSelectedCommentId,
@@ -59,9 +68,9 @@ export const ArtboardNode = memo(function ArtboardNode({
       showPins: s.showPins,
       allComments: s.comments,
       reloadToken: s.reloadTokens[prototype.id] ?? 0,
+      contentHeight: s.contentHeights[prototype.id],
       livePositions: s.livePinPositions[prototype.id],
       selectedCommentId: s.selectedCommentId,
-      activeConversationId: s.activeConversationId,
       isAnyGenerating: s.prototypes.some((p) => p.generationStatus === "generating"),
       setMode: s.setMode,
       setSelectedCommentId: s.setSelectedCommentId,
@@ -99,43 +108,35 @@ export const ArtboardNode = memo(function ArtboardNode({
     }
   };
 
-  const handleToggleLink = () => {
-    if (prototype.linkedConversationId) {
-      void patchPrototype({ linkedConversationId: null });
-      showToast(`"${prototype.title}" desvinculado`, "info");
-    } else if (activeConversationId) {
-      void patchPrototype({ linkedConversationId: activeConversationId });
-      showToast(`"${prototype.title}" vinculado al chat activo`, "success");
-    } else {
-      useCanvasStore.getState().setDialog({
-        kind: "prompt",
-        title: "Vincular conversación",
-        message: "Pega el conversation_id de Antigravity para vincular este frame:",
-        placeholder: "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
-        confirmLabel: "Vincular",
-        onSubmit: (manual) => {
-          if (manual.trim()) {
-            useCanvasStore.getState().setActiveConversationId(manual.trim());
-            void patchPrototype({ linkedConversationId: manual.trim() });
-            showToast("Frame vinculado al chat", "success");
-          }
-        }
-      });
-    }
-  };
-
   const openMenuAt = (screenX: number, screenY: number) => {
     if (isAnyGenerating) return;
     setContextMenu({ kind: "node", prototypeId: prototype.id, screenX, screenY });
   };
 
-  const isLinked = Boolean(prototype.linkedConversationId);
   const isGenerating = prototype.generationStatus === "generating";
+  const isStatic = prototype.interactive === false;
+  const effectiveHeight =
+    isStatic && !isGenerating && contentHeight ? Math.max(320, contentHeight) : prototype.height;
+
+  useEffect(() => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    win.postMessage(
+      {
+        type: "rq:set-full-height",
+        enabled: isStatic && !isGenerating,
+        baseViewportHeight: prototype.height
+      },
+      "*"
+    );
+  }, [isStatic, isGenerating, prototype.height, reloadToken]);
   const workingCount = comments.filter(
     (c) => c.status === "in_progress" || c.status === "queued"
   ).length;
   const isMoveMode = mode === "move";
-  const blockIframePointer = isMoveMode || draggingNode;
+  const blockIframePointer = isStatic
+    ? (mode !== "pick" && mode !== "free-pin") || draggingNode
+    : isMoveMode || draggingNode;
   const shellFill = selected || isGenerating ? "var(--cs-surface-high)" : "var(--cs-surface)";
 
   return (
@@ -148,7 +149,7 @@ export const ArtboardNode = memo(function ArtboardNode({
       className="relative flex flex-col"
       style={{
         width: prototype.width + 16,
-        height: prototype.height + 46
+        height: effectiveHeight + 46
       }}
     >
       <NodeResizer
@@ -170,7 +171,7 @@ export const ArtboardNode = memo(function ArtboardNode({
           void patchPrototype({
             viewport: "custom",
             width: Math.max(320, Math.round(params.width - 16)),
-            height: Math.max(320, Math.round(params.height - 46))
+            height: isStatic ? prototype.height : Math.max(320, Math.round(params.height - 46))
           });
         }}
       />
@@ -229,46 +230,36 @@ export const ArtboardNode = memo(function ArtboardNode({
             className="absolute -bottom-[1px] -right-[12px]"
           />
 
-          <Tooltip
-            label="Probar prototipo"
-            description="Interactúa con este frame a pantalla completa"
-            placement="top"
-          >
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setPlayingPrototypeId(prototype.id);
-              }}
-              className="flex h-5 items-center gap-1 rounded-full bg-[var(--cs-primary)] px-2.5 text-[10.5px] font-medium text-[var(--cs-on-primary)] transition hover:brightness-105"
+          {isStatic ? (
+            <Tooltip
+              label="Frame estático"
+              description="Diseño completo visible en el lienzo (solo visualización y comentarios)"
+              placement="top"
             >
-              <Play className="h-2.5 w-2.5 fill-current" />
-              <span>Play</span>
-            </button>
-          </Tooltip>
-
-          <Tooltip
-            label={isLinked ? "Vinculado al chat" : "Sin vínculo"}
-            description={
-              isLinked
-                ? "Clic para desvincular este frame"
-                : "Clic para vincular con la conversación activa"
-            }
-            placement="top"
-          >
-            <button
-              type="button"
-              onClick={handleToggleLink}
-              className={`flex h-5 items-center gap-1.5 rounded-full px-2 text-[10.5px] font-medium transition-colors ${
-                isLinked
-                  ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)] hover:brightness-110"
-                  : "text-[var(--cs-ink-2)] hover:bg-[var(--cs-shell)]/60 hover:text-[var(--cs-ink)]"
-              }`}
+              <span className="flex h-5 items-center gap-1 rounded-full bg-[var(--cs-surface-highest)] px-2.5 text-[10.5px] font-medium text-[var(--cs-ink-2)]">
+                <Layers className="h-2.5 w-2.5 text-[var(--cs-primary)]" />
+                <span>Estático</span>
+              </span>
+            </Tooltip>
+          ) : (
+            <Tooltip
+              label="Probar prototipo"
+              description="Interactúa con este frame a pantalla completa"
+              placement="top"
             >
-              {isLinked ? <Link2 className="h-3 w-3" /> : <Link2Off className="h-3 w-3" />}
-              <span>{isLinked ? "Chat" : "Libre"}</span>
-            </button>
-          </Tooltip>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setPlayingPrototypeId(prototype.id);
+                }}
+                className="flex h-5 items-center gap-1 rounded-full bg-[var(--cs-primary)] px-2.5 text-[10.5px] font-medium text-[var(--cs-on-primary)] transition hover:brightness-105"
+              >
+                <Play className="h-2.5 w-2.5 fill-current" />
+                <span>Play</span>
+              </button>
+            </Tooltip>
+          )}
 
           <Tooltip
             label={isAnyGenerating ? "Menú bloqueado durante la generación" : "Acciones del frame"}
@@ -298,9 +289,9 @@ export const ArtboardNode = memo(function ArtboardNode({
         <div
           className={`os-squircle relative z-10 flex-1 overflow-hidden rounded-[32px] border bg-[var(--cs-canvas)] transition-colors ${
             selected ? "border-[var(--cs-primary)]/50" : "border-[var(--cs-outline)]"
-          } ${isMoveMode ? "cursor-grab active:cursor-grabbing" : "nodrag nowheel nopan"}`}
+          } ${isMoveMode || (isStatic && mode === "interact") ? "cursor-grab active:cursor-grabbing" : "nodrag nowheel nopan"}`}
           onDoubleClick={() => {
-            if (isMoveMode) {
+            if (!isStatic && isMoveMode) {
               setMode("interact");
               showToast("Interactuando con el frame (ESC para volver)", "info");
             }
@@ -317,6 +308,30 @@ export const ArtboardNode = memo(function ArtboardNode({
             }`}
             sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"
           />
+
+          {isGenerating && prototype.generationLabel === "Editando…" && (
+            <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-[var(--cs-canvas)]/55 backdrop-blur-[3px]">
+              <motion.svg
+                animate={{ rotate: 360 }}
+                transition={{ duration: 4.5, repeat: Infinity, ease: "linear" }}
+                viewBox="0 0 100 100"
+                className="h-24 w-24 overflow-visible"
+                aria-hidden="true"
+              >
+                <path fill="var(--cs-primary)" d={MORPH_SHAPES[0]}>
+                  <animate
+                    attributeName="d"
+                    dur="4.5s"
+                    repeatCount="indefinite"
+                    calcMode="spline"
+                    keyTimes="0;0.2;0.4;0.6;0.8;1"
+                    keySplines="0.45 0 0.2 1;0.45 0 0.2 1;0.45 0 0.2 1;0.45 0 0.2 1;0.45 0 0.2 1"
+                    values={MORPH_VALUES}
+                  />
+                </path>
+              </motion.svg>
+            </div>
+          )}
 
           <AnimatePresence>
             {showPins && (

@@ -7,8 +7,6 @@ import {
   Crosshair,
   Download,
   Focus,
-  Link2,
-  Link2Off,
   Maximize2,
   Monitor,
   Pencil,
@@ -40,7 +38,6 @@ export function ContextMenu({ onNewPrototypeAt }: ContextMenuProps) {
   const {
     contextMenu,
     prototypes,
-    activeConversationId,
     setContextMenu,
     setMode,
     setDraftComment,
@@ -54,7 +51,6 @@ export function ContextMenu({ onNewPrototypeAt }: ContextMenuProps) {
     useShallow((s) => ({
       contextMenu: s.contextMenu,
       prototypes: s.prototypes,
-      activeConversationId: s.activeConversationId,
       setContextMenu: s.setContextMenu,
       setMode: s.setMode,
       setDraftComment: s.setDraftComment,
@@ -87,8 +83,8 @@ export function ContextMenu({ onNewPrototypeAt }: ContextMenuProps) {
   const isAnyGenerating = prototypes.some((p) => p.generationStatus === "generating");
   if (!contextMenu || isAnyGenerating) return <AnimatePresence />;
 
-  const menuWidth = 236;
-  const menuHeight = contextMenu.kind === "node" ? 390 : 148;
+  const menuWidth = 244;
+  const menuHeight = contextMenu.kind === "node" ? 404 : 148;
   const left = Math.max(10, Math.min(contextMenu.screenX, window.innerWidth - menuWidth - 10));
   const top = Math.max(10, Math.min(contextMenu.screenY, window.innerHeight - menuHeight - 10));
 
@@ -259,17 +255,19 @@ export function ContextMenu({ onNewPrototypeAt }: ContextMenuProps) {
         className="os-squircle fixed z-50 overflow-hidden rounded-[28px] bg-[var(--cs-shell)] p-2 text-[12px] text-[var(--cs-ink)]"
       >
         <div className="os-squircle flex flex-col gap-0.5 rounded-[20px] bg-[var(--cs-surface)] p-1.5">
-          <button
-            type="button"
-            onClick={() => {
-              close();
-              setPlayingPrototypeId(proto.id);
-            }}
-            className={ITEM_CLASS}
-          >
-            <Play className="h-3.5 w-3.5 text-[var(--cs-primary)]" />
-            <span>Probar a pantalla completa</span>
-          </button>
+          {proto.interactive !== false && (
+            <button
+              type="button"
+              onClick={() => {
+                close();
+                setPlayingPrototypeId(proto.id);
+              }}
+              className={ITEM_CLASS}
+            >
+              <Play className="h-3.5 w-3.5 text-[var(--cs-primary)]" />
+              <span>Probar a pantalla completa</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -283,52 +281,45 @@ export function ContextMenu({ onNewPrototypeAt }: ContextMenuProps) {
             <span>Comentar elemento</span>
           </button>
 
-          <div className="my-1 grid grid-cols-3 gap-1 px-1">
-            {(
-              [
-                { id: "desktop", label: "Desktop", icon: Monitor },
-                { id: "tablet", label: "Tablet", icon: Tablet },
-                { id: "mobile", label: "Mobile", icon: Smartphone }
-              ] as const
-            ).map(({ id, label, icon: Icon }) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setViewport(id)}
-                className={`flex items-center justify-center gap-1 rounded-[10px] py-1 text-[10.5px] font-medium transition ${
-                  proto.viewport === id
-                    ? "bg-[var(--cs-primary)] text-[var(--cs-on-primary)]"
-                    : "bg-[var(--cs-shell)] text-[var(--cs-ink-2)] hover:text-[var(--cs-ink)]"
-                }`}
-              >
-                <Icon className="h-3 w-3" />
-                <span>{label}</span>
-              </button>
-            ))}
+          <div className="my-1.5 os-squircle rounded-[16px] bg-[var(--cs-shell)] p-1.5">
+            <div className="mb-1 flex items-center justify-between px-1.5 text-[9.5px] font-medium text-[var(--cs-ink-3)]">
+              <span>Resolución</span>
+              <span className="font-mono tabular-nums">
+                {proto.width}×{proto.height}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              {(
+                [
+                  { id: "desktop", label: "Desktop", px: "1200px", icon: Monitor },
+                  { id: "tablet", label: "Tablet", px: "768px", icon: Tablet },
+                  { id: "mobile", label: "Mobile", px: "390px", icon: Smartphone }
+                ] as const
+              ).map(({ id, label, px, icon: Icon }) => {
+                const active = proto.viewport === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setViewport(id)}
+                    className={`os-squircle flex flex-col items-center justify-center gap-0.5 rounded-[12px] py-2 transition ${
+                      active
+                        ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)] ring-1 ring-[var(--cs-primary)]/45"
+                        : "bg-[var(--cs-surface)]/65 text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                    }`}
+                  >
+                    <Icon
+                      className={`h-3.5 w-3.5 ${
+                        active ? "text-[var(--cs-primary)]" : "text-[var(--cs-ink-3)]"
+                      }`}
+                    />
+                    <span className="mt-0.5 text-[10.5px] font-medium leading-tight">{label}</span>
+                    <span className="font-mono text-[9px] tabular-nums opacity-70">{px}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              close();
-              void patchProto({
-                linkedConversationId: proto.linkedConversationId ? null : activeConversationId
-              });
-            }}
-            className={ITEM_CLASS}
-          >
-            {proto.linkedConversationId ? (
-              <>
-                <Link2Off className="h-3.5 w-3.5 text-[var(--cs-ink-2)]" />
-                <span>Desvincular del chat</span>
-              </>
-            ) : (
-              <>
-                <Link2 className="h-3.5 w-3.5 text-[var(--cs-primary)]" />
-                <span>Vincular al chat activo</span>
-              </>
-            )}
-          </button>
 
           <button type="button" onClick={rename} className={ITEM_CLASS}>
             <Pencil className="h-3.5 w-3.5 text-[var(--cs-ink-2)]" />

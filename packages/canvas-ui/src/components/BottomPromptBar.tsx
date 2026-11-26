@@ -4,8 +4,10 @@ import {
   ArrowUp,
   Bookmark,
   ImagePlus,
+  Layers,
   MessageSquareText,
   Monitor,
+  MousePointerClick,
   Smartphone,
   Wand2,
   X
@@ -86,6 +88,7 @@ export function BottomPromptBar() {
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
+  const [interactive, setInteractive] = useState(true);
   const [editSelected, setEditSelected] = useState(true);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [sending, setSending] = useState(false);
@@ -317,6 +320,7 @@ export function BottomPromptBar() {
           conversationId: activeConversationId,
           prompt: trimmed,
           viewport,
+          interactive,
           useCuratedReferences,
           pinnedReferenceIds,
           selectedPrototypeId: targetProto?.id ?? null,
@@ -337,16 +341,31 @@ export function BottomPromptBar() {
             sidecarUi?.toggleConversation?.(nextConvId);
           }
         }
-        if (data.prototype && typeof data.prototype.id === "string") {
-          useCanvasStore.getState().upsertPrototype(data.prototype);
-          useCanvasStore.getState().requestFocusPrototype(data.prototype.id);
+        const createdList = Array.isArray(data.prototypes)
+          ? data.prototypes
+          : data.prototype
+            ? [data.prototype]
+            : [];
+        for (const created of createdList) {
+          if (created && typeof created.id === "string") {
+            useCanvasStore.getState().upsertPrototype(created);
+          }
+        }
+        if (createdList[0] && typeof createdList[0].id === "string") {
+          useCanvasStore.getState().requestFocusPrototype(createdList[0].id);
         }
         setText("");
         setAttachments([]);
         clearPinnedReferences();
         setLauncherOpen(false);
         showToast(
-          targetProto ? `Editando "${targetProto.title}"…` : "Generando nuevo frame…",
+          createdList.length > 1
+            ? `Generando ${createdList.length} frames en paralelo…`
+            : createdList.length === 1
+              ? "Generando nuevo frame…"
+              : targetProto
+                ? `Editando "${targetProto.title}"…`
+                : "Generando nuevo frame…",
           "success"
         );
       } else {
@@ -628,6 +647,35 @@ export function BottomPromptBar() {
                             <span>Mobile</span>
                           </button>
                         </div>
+                      )}
+
+                      {!targetProto && (
+                        <Tooltip
+                          label={interactive ? "Modo interactivo" : "Modo estático (página completa)"}
+                          description={
+                            interactive
+                              ? "Viewport fijo con scroll e interacciones. Clic para cambiar a página completa."
+                              : "Muestra toda la página completa en el canvas sin scroll interno."
+                          }
+                          placement="top"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setInteractive((v) => !v)}
+                            className={`flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[10.5px] font-medium transition ${
+                              interactive
+                                ? "bg-[var(--cs-surface)] text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                                : "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
+                            }`}
+                          >
+                            {interactive ? (
+                              <MousePointerClick className="h-3 w-3" />
+                            ) : (
+                              <Layers className="h-3 w-3" />
+                            )}
+                            <span>{interactive ? "Interactivo" : "Estático"}</span>
+                          </button>
+                        </Tooltip>
                       )}
                     </div>
 

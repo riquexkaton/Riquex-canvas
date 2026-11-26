@@ -315,7 +315,9 @@ export class AntigravityDispatcher {
     promptText: string,
     options?: {
       selectedPrototype?: PrototypeMeta | null;
+      sourcePrototype?: PrototypeMeta | null;
       targetPrototype?: PrototypeMeta | null;
+      targetPrototypes?: PrototypeMeta[];
       attachments?: Array<{ name: string; filePath: string }>;
       curatedReferences?: CuratedReferenceMatch[];
     }
@@ -328,23 +330,57 @@ export class AntigravityDispatcher {
       };
     }
 
-    const targetProto = options?.targetPrototype ?? null;
+    const targets =
+      options?.targetPrototypes && options.targetPrototypes.length > 0
+        ? options.targetPrototypes
+        : options?.targetPrototype
+          ? [options.targetPrototype]
+          : [];
+    const targetProto = targets[0] ?? null;
     const selectedProto = options?.selectedPrototype ?? null;
+    const sourceProto = options?.sourcePrototype ?? null;
     const activeProto = targetProto ?? selectedProto;
     const attachments = options?.attachments ?? [];
     const curatedReferences = options?.curatedReferences ?? [];
     const filePath = activeProto
       ? this.store.prototypeHtmlPath(activeProto.id).replace(/\\/g, "/")
       : null;
+    const sourceFilePath = sourceProto
+      ? this.store.prototypeHtmlPath(sourceProto.id).replace(/\\/g, "/")
+      : null;
+
+    const isMulti = targets.length > 1;
+    const headerLabel = isMulti
+      ? `${targets.length} nuevos frames en paralelo`
+      : targetProto
+        ? "Nuevo frame"
+        : "Editar frame";
 
     const lines: string[] = [
-      `[Riquex Canvas — ${targetProto ? "Nuevo frame" : "Editar frame"}]`,
-      ...(activeProto && filePath
+      `[Riquex Canvas — ${headerLabel}]`,
+      ...(isMulti
         ? [
-            `Archivo: ${filePath}`,
-            `Viewport: ${activeProto.viewport} (${activeProto.width}x${activeProto.height})`
+            `Frames con loader activo en el canvas (${targets.length}):`,
+            ...targets.map(
+              (tp, idx) =>
+                `${idx + 1}. ${this.store.prototypeHtmlPath(tp.id).replace(/\\/g, "/")} (${tp.viewport} ${tp.width}x${tp.height} · ${
+                  tp.interactive === false ? "Estático" : "Interactivo"
+                })`
+            )
           ]
-        : [`Directorio: ${this.store.prototypesDir.replace(/\\/g, "/")}`]),
+        : activeProto && filePath
+          ? [
+              `Archivo: ${filePath}`,
+              `Viewport: ${activeProto.viewport} (${activeProto.width}x${activeProto.height}) · Modo: ${
+                activeProto.interactive === false ? "Estático (página completa visible)" : "Interactivo"
+              }`
+            ]
+          : [`Directorio: ${this.store.prototypesDir.replace(/\\/g, "/")}`]),
+      ...(sourceProto && sourceFilePath
+        ? [
+            `Frame base de referencia (NO lo modifiques, léelo con read_file): ${sourceFilePath} ("${sourceProto.title}")`
+          ]
+        : []),
       ...(attachments.length > 0
         ? [
             `Imágenes de referencia (inspecciona con read_file en paralelo):`,
@@ -355,11 +391,17 @@ export class AntigravityDispatcher {
       promptText,
       ...formatCuratedReferencesBlock(curatedReferences),
       ``,
-      targetProto && filePath
-        ? `Escribe un único HTML autocontenido (Tailwind v4, \`<i data-lucide="...">\` para iconos y \`Chart.js\` si lleva gráficas; el canvas inyecta esos scripts locales automáticamente) en \`${filePath}\` usando \`write_file\` (Overwrite: true). Mantén la v1 limpia y concisa (~120–240 líneas, sin SVGs inline largos ni datasets gigantes).`
-        : filePath
-          ? `Aplica los cambios solicitados en \`${filePath}\` usando \`edit_file\` (o \`write_file\` solo si es un rediseño completo). El canvas recarga automáticamente al guardar.`
-          : `Guarda el diseño en \`${this.store.prototypesDir.replace(/\\/g, "/")}/<slug>/index.html\` con \`write_file\`.`
+      isMulti
+        ? `Genera los ${targets.length} frames en paralelo (lanza un subagente \`self\` por cada frame en paralelo con \`invoke_subagent\`, o escribe todos los HTML en paralelo con \`write_file\`, Overwrite: true). Cada archivo es un HTML autocontenido (Tailwind v4 + Lucide + Chart.js locales inyectados automáticamente); cada loader del canvas desaparecerá al guardarse su archivo.`
+        : targetProto && filePath
+          ? `Escribe un único HTML autocontenido (Tailwind v4, \`<i data-lucide="...">\` para iconos y \`Chart.js\` si lleva gráficas; el canvas inyecta esos scripts locales automáticamente) en \`${filePath}\` usando \`write_file\` (Overwrite: true).${
+              targetProto.interactive === false
+                ? " Frame no interactivo: no hace falta JS interactivo, enfócate en el diseño visual completo de la página."
+                : ""
+            } Mantén la v1 limpia y concisa (~120–240 líneas, sin SVGs inline largos ni datasets gigantes).`
+          : filePath
+            ? `Aplica los cambios solicitados en \`${filePath}\` usando \`edit_file\` (o \`write_file\` solo si es un rediseño completo). El canvas recarga automáticamente al guardar.`
+            : `Guarda el diseño en \`${this.store.prototypesDir.replace(/\\/g, "/")}/<slug>/index.html\` con \`write_file\`.`
     ];
 
     const title = activeProto ? `Canvas: ${activeProto.title}` : "Riquex Canvas";
