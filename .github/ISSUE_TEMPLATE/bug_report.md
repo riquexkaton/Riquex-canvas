@@ -14,7 +14,7 @@ Describe brevemente el problema y qué esperabas que pasara.
 3. 
 
 ## Salida de diagnóstico
-Ejecuta `npx riquex-canvas@latest --doctor` en tu terminal y pega aquí el resultado:
+Ejecuta `npx riquex-canvas@beta --doctor` en tu terminal y pega aquí el resultado:
 
 ```text
 (pega aquí el diagnóstico)
