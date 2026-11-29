@@ -3,17 +3,27 @@ import type { DesignReferenceEntry, DomSnapshot, WsEvent } from "@riquex/shared"
 import { readHostConversationId, useCanvasStore } from "../store/canvasStore";
 import { apiFetch, apiUrl } from "../lib/api";
 
-export function refreshReferencesFromServer() {
+export function refreshReferencesFromServer(opts?: { updatedIds?: string[] }) {
   void apiFetch("api/references")
     .then((r) => (r.ok ? r.json() : null))
-    .then((data: { references?: DesignReferenceEntry[]; useCuratedReferences?: boolean } | null) => {
-      if (data && Array.isArray(data.references)) {
-        useCanvasStore.getState().setReferences(data.references);
-        if (typeof data.useCuratedReferences === "boolean") {
-          useCanvasStore.getState().setUseCuratedReferences(data.useCuratedReferences);
+    .then(
+      (
+        data: {
+          references?: DesignReferenceEntry[];
+          useCuratedReferences?: boolean;
+          curatingReferenceIds?: string[];
+        } | null
+      ) => {
+        if (data && Array.isArray(data.references)) {
+          useCanvasStore.getState().applyReferencesUpdate({
+            references: data.references,
+            useCuratedReferences: data.useCuratedReferences,
+            curatingReferenceIds: data.curatingReferenceIds,
+            updatedIds: opts?.updatedIds
+          });
         }
       }
-    })
+    )
     .catch(() => {});
 }
 
@@ -25,10 +35,17 @@ function applyRealtimeEvent(event: WsEvent) {
       store.setFullState({
         prototypes: event.prototypes,
         comments: event.comments,
+        settings: event.settings,
+        references: event.references,
+        useCuratedReferences: event.useCuratedReferences,
+        curatingReferenceIds: event.curatingReferenceIds,
         serverConversationId: event.serverConversationId,
         agentapiAvailable: event.agentapiAvailable,
         workspaceDir: event.workspaceDir
       });
+      break;
+    case "settings:updated":
+      store.applyServerSettings(event.settings);
       break;
     case "prototype:updated":
       store.upsertPrototype(event.prototype);
@@ -46,12 +63,44 @@ function applyRealtimeEvent(event: WsEvent) {
     case "comment:deleted":
       store.removeComment(event.commentId);
       break;
+    case "comments:sync":
+      store.setComments(event.comments);
+      break;
     case "canvas:focus":
       store.requestFocusPrototype(event.prototypeId);
       break;
-    case "references:updated":
-      refreshReferencesFromServer();
+    case "references:updated": {
+      const prevCurating = new Set(store.curatingReferenceIds);
+      const nextCurating = new Set(event.curatingReferenceIds ?? []);
+      const completedCurations = (event.updatedIds ?? []).filter(
+        (id) => prevCurating.has(id) && !nextCurating.has(id)
+      );
+
+      if (Array.isArray(event.references)) {
+        store.applyReferencesUpdate({
+          references: event.references,
+          useCuratedReferences: event.useCuratedReferences,
+          curatingReferenceIds: event.curatingReferenceIds,
+          updatedIds: event.updatedIds
+        });
+      } else {
+        if (Array.isArray(event.curatingReferenceIds)) {
+          store.setCuratingReferenceIds(event.curatingReferenceIds);
+        }
+        refreshReferencesFromServer({ updatedIds: event.updatedIds });
+      }
+
+      if (completedCurations.length > 0) {
+        const updatedRef = event.references?.find((r) => r.id === completedCurations[0]);
+        store.showToast(
+          updatedRef
+            ? `Curación IA aplicada: "${updatedRef.title}"`
+            : "Referencia curada y actualizada en tiempo real",
+          "success"
+        );
+      }
       break;
+    }
     case "ui:reload":
       window.location.reload();
       break;
@@ -65,7 +114,10 @@ export function useCanvasSocket() {
     let pollTimer: number | null = null;
     let disposed = false;
 
+    let lastResyncAt = 0;
+
     const hydrateHttp = () => {
+      lastResyncAt = Date.now();
       void apiFetch("api/state")
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
@@ -73,14 +125,35 @@ export function useCanvasSocket() {
             useCanvasStore.getState().setFullState({
               prototypes: data.prototypes,
               comments: data.comments ?? [],
+              settings: data.settings,
+              references: Array.isArray(data.references) ? data.references : undefined,
+              useCuratedReferences:
+                typeof data.useCuratedReferences === "boolean"
+                  ? data.useCuratedReferences
+                  : undefined,
+              curatingReferenceIds: Array.isArray(data.curatingReferenceIds)
+                ? data.curatingReferenceIds
+                : undefined,
               serverConversationId: data.serverConversationId ?? null,
               agentapiAvailable: Boolean(data.agentapiAvailable),
               workspaceDir: data.workspaceDir ?? ""
             });
+            if (!Array.isArray(data.references)) {
+              refreshReferencesFromServer();
+            }
           }
         })
         .catch(() => {});
     };
+
+    const handleVisibilityOrFocus = () => {
+      if (disposed || document.visibilityState === "hidden") return;
+      if (Date.now() - lastResyncAt > 3000) {
+        hydrateHttp();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+    window.addEventListener("focus", handleVisibilityOrFocus);
 
     const syncHostConversation = () => {
       const hostConv = readHostConversationId();
@@ -255,6 +328,8 @@ export function useCanvasSocket() {
       if (pollTimer) clearInterval(pollTimer);
       es?.close();
       window.removeEventListener("message", handleMessage);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
     };
   }, []);
 }

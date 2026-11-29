@@ -57,9 +57,11 @@ export function LeftShellRail() {
     settingsOpen,
     referencesOpen,
     pinnedReferencesCount,
+    curatingReferencesCount,
+    activeConversationId,
     prototypes,
+    comments,
     selectedPrototypeIds,
-    openCommentsCount,
     setMode,
     setTopDrawerTab,
     setHelpOpen,
@@ -74,9 +76,11 @@ export function LeftShellRail() {
       settingsOpen: s.settingsOpen,
       referencesOpen: s.referencesOpen,
       pinnedReferencesCount: s.pinnedReferenceIds.length,
+      curatingReferencesCount: s.curatingReferenceIds.length,
+      activeConversationId: s.activeConversationId,
       prototypes: s.prototypes,
+      comments: s.comments,
       selectedPrototypeIds: s.selectedPrototypeIds,
-      openCommentsCount: s.comments.filter((c) => c.status !== "resolved").length,
       setMode: s.setMode,
       setTopDrawerTab: s.setTopDrawerTab,
       setHelpOpen: s.setHelpOpen,
@@ -86,10 +90,24 @@ export function LeftShellRail() {
     }))
   );
 
+  const visiblePrototypes = activeConversationId
+    ? prototypes.filter((p) => p.linkedConversationId === activeConversationId)
+    : [];
+
+  const scopedProtoIds = new Set(visiblePrototypes.map((p) => p.id));
+  const openCommentsCount = activeConversationId
+    ? comments.filter(
+        (c) =>
+          c.status !== "resolved" &&
+          (c.linkedConversationId === activeConversationId ||
+            (c.prototypeId !== null && scopedProtoIds.has(c.prototypeId)))
+      ).length
+    : 0;
+
   const activeProto =
     selectedPrototypeIds.length === 1
-      ? prototypes.find((p) => p.id === selectedPrototypeIds[0])
-      : prototypes[0];
+      ? visiblePrototypes.find((p) => p.id === selectedPrototypeIds[0]) ?? visiblePrototypes[0]
+      : visiblePrototypes[0];
 
   const toggleTab = (tab: TopDrawerTab) => {
     setTopDrawerTab(topDrawerTab === tab ? null : tab);
@@ -98,7 +116,7 @@ export function LeftShellRail() {
   return (
     <aside className="z-40 flex h-full w-[48px] shrink-0 flex-col items-center justify-between bg-[var(--cs-shell)] py-2.5 select-none">
       <div className="flex flex-col items-center">
-        <div className="flex flex-col items-center gap-1 rounded-full border border-[var(--cs-outline)] bg-[var(--cs-surface)] p-1">
+        <div className="flex flex-col items-center gap-1 rounded-full bg-[var(--cs-surface)] p-1">
           {TOOLS.map(({ mode: toolMode, label, description, shortcut, icon: Icon }) => {
             const active = mode === toolMode;
             return (
@@ -213,11 +231,16 @@ export function LeftShellRail() {
             }`}
           >
             <Bookmark className="h-3.5 w-3.5" />
-            {pinnedReferencesCount > 0 && (
+            {curatingReferencesCount > 0 ? (
+              <span className="absolute -right-0.5 -top-0.5 flex h-2.5 w-2.5">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--cs-primary)] opacity-75" />
+                <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-[var(--cs-primary)]" />
+              </span>
+            ) : pinnedReferencesCount > 0 ? (
               <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--cs-primary)] px-1 font-mono text-[9px] font-semibold text-[var(--cs-on-primary)]">
                 {pinnedReferencesCount}
               </span>
-            )}
+            ) : null}
           </motion.button>
         </Tooltip>
 

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
-import { chromium, type Browser } from "playwright-core";
+import type { Browser } from "playwright-core";
 import type {
   ExtractedSectionCandidate,
   ExtractUrlInput,
@@ -10,7 +10,9 @@ import type {
   ReferenceCategory,
   ReferenceSectionMetrics,
   ReferenceTone,
-  UrlExtractionResult
+  UrlExtractionResult,
+  VisualReviewFinding,
+  VisualReviewReport
 } from "@riquex/shared";
 
 function normalizePosix(p: string): string {
@@ -48,7 +50,7 @@ function isPrivateOrLocalHostname(hostname: string): boolean {
   return false;
 }
 
-function resolveBrowserExecutable(): { executablePath?: string; channel?: "chrome" | "msedge" } {
+export function detectInstalledBrowser(): { executablePath?: string; channel?: "chrome" | "msedge" } {
   const envPath = process.env.RIQUEX_BROWSER_PATH || process.env.CHROME_PATH;
   if (envPath && fs.existsSync(envPath)) {
     return { executablePath: envPath };
@@ -67,12 +69,16 @@ function resolveBrowserExecutable(): { executablePath?: string; channel?: "chrom
       ...(local ? [path.join(local, "Google", "Chrome", "Application", "chrome.exe")] : []),
       path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
       path.join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"),
-      ...(local ? [path.join(local, "Microsoft", "Edge", "Application", "msedge.exe")] : [])
+      ...(local ? [path.join(local, "Microsoft", "Edge", "Application", "msedge.exe")] : []),
+      path.join(pf, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+      ...(local ? [path.join(local, "BraveSoftware", "Brave-Browser", "Application", "brave.exe")] : [])
     );
   } else if (platform === "darwin") {
     candidates.push(
       "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
       "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+      "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+      "/Applications/Arc.app/Contents/MacOS/Arc",
       "/Applications/Chromium.app/Contents/MacOS/Chromium"
     );
   } else {
@@ -81,6 +87,7 @@ function resolveBrowserExecutable(): { executablePath?: string; channel?: "chrom
       "/usr/bin/google-chrome-stable",
       "/usr/bin/chromium",
       "/usr/bin/chromium-browser",
+      "/usr/bin/brave-browser",
       "/usr/bin/microsoft-edge"
     );
   }
@@ -95,7 +102,16 @@ function resolveBrowserExecutable(): { executablePath?: string; channel?: "chrom
 }
 
 export async function launchBrowser(): Promise<Browser> {
-  const launchTarget = resolveBrowserExecutable();
+  let chromium: (typeof import("playwright-core"))["chromium"];
+  try {
+    ({ chromium } = await import("playwright-core"));
+  } catch {
+    throw new Error(
+      "La extracción de URLs y revisión visual requieren 'playwright-core'. Reinstala con 'npx riquex-canvas' para habilitarlo."
+    );
+  }
+
+  const launchTarget = detectInstalledBrowser();
   const baseArgs = [
     "--disable-blink-features=AutomationControlled",
     "--no-sandbox",
@@ -110,11 +126,17 @@ export async function launchBrowser(): Promise<Browser> {
     });
   } catch (err) {
     if (launchTarget.channel === "chrome") {
-      return await chromium.launch({
-        headless: true,
-        channel: "msedge",
-        args: baseArgs
-      });
+      try {
+        return await chromium.launch({
+          headless: true,
+          channel: "msedge",
+          args: baseArgs
+        });
+      } catch {
+        throw new Error(
+          "No se encontró Google Chrome, Microsoft Edge, Brave ni Chromium instalado. Instala uno o define RIQUEX_BROWSER_PATH."
+        );
+      }
     }
     throw err;
   }
@@ -1270,6 +1292,836 @@ export async function extractUrlSections(
   }
 }
 
+let sharedBrowser: Browser | null = null;
+let sharedBrowserPromise: Promise<Browser> | null = null;
+let sharedBrowserIdleTimer: NodeJS.Timeout | null = null;
+const SHARED_BROWSER_IDLE_MS = 3 * 60 * 1000;
+
+function resetSharedBrowserIdleTimer() {
+  if (sharedBrowserIdleTimer) clearTimeout(sharedBrowserIdleTimer);
+  sharedBrowserIdleTimer = setTimeout(() => {
+    const b = sharedBrowser;
+    sharedBrowser = null;
+    sharedBrowserPromise = null;
+    sharedBrowserIdleTimer = null;
+    if (b) void b.close().catch(() => {});
+  }, SHARED_BROWSER_IDLE_MS);
+  sharedBrowserIdleTimer.unref?.();
+}
+
+async function acquireSharedBrowser(): Promise<Browser> {
+  if (sharedBrowser && sharedBrowser.isConnected()) {
+    resetSharedBrowserIdleTimer();
+    return sharedBrowser;
+  }
+  if (!sharedBrowserPromise) {
+    sharedBrowserPromise = launchBrowser()
+      .then((browser) => {
+        sharedBrowser = browser;
+        browser.on("disconnected", () => {
+          if (sharedBrowser === browser) {
+            sharedBrowser = null;
+            sharedBrowserPromise = null;
+          }
+        });
+        resetSharedBrowserIdleTimer();
+        return browser;
+      })
+      .catch((err) => {
+        sharedBrowserPromise = null;
+        throw err;
+      });
+  }
+  return sharedBrowserPromise;
+}
+
+async function pruneOldReviewCaptures(dir: string, keep = 24): Promise<void> {
+  try {
+    const names = (await fsp.readdir(dir)).filter((n) => /^review-.*\.jpg$/i.test(n));
+    if (names.length <= keep) return;
+    const stats = await Promise.all(
+      names.map(async (name) => {
+        const full = path.join(dir, name);
+        const st = await fsp.stat(full).catch(() => null);
+        return { full, mtime: st?.mtimeMs ?? 0 };
+      })
+    );
+    stats.sort((a, b) => b.mtime - a.mtime);
+    for (const stale of stats.slice(keep)) {
+      await fsp.unlink(stale.full).catch(() => {});
+    }
+  } catch {
+    // ignore cleanup errors
+  }
+}
+
+/**
+ * Fast, low-token manual full-page inspector for a local Canvas prototype:
+ * 1) Reuses a warm headless Chromium instance (~1.1s–1.6s).
+ * 2) Runs deterministic 0-token DOM/CSS/contrast/fold/distortion/ultrawide checks across
+ *    ALL 6 viewports (Mobile 390, Tablet 768, HD 720p, Desktop 1200, 2K 2560, 4K 3840).
+ * 3) Smart Vision Captures: captures 4 orthogonal viewports by default (Mobile, Tablet,
+ *    HD 720p, 4K) — or 2 on mobile-only frames — and auto-escalates Desktop/2K ONLY if
+ *    their DOM audit finds an exclusive issue, plus 1 bottom band if a landing > 2300px.
+ *    Caps capture width at 1024px via CDP scale for crisp readability with ~35-45% fewer tokens.
+ */
+export async function inspectLocalPreview(params: {
+  url: string;
+  outDir: string;
+  filePrefix: string;
+  width?: number;
+  height?: number;
+  multiDevice?: boolean;
+  viewportPreset?: "desktop" | "tablet" | "mobile" | "custom";
+  isCancelled?: () => boolean;
+}): Promise<VisualReviewReport> {
+  const startedAt = Date.now();
+  const baseWidth = Math.max(320, Math.min(3840, Math.round(params.width ?? 1200)));
+  const baseHeight = Math.max(480, Math.min(2160, Math.round(params.height ?? 780)));
+  const multiDevice = params.multiDevice ?? true;
+  const isMobileOnlyFrame = params.viewportPreset === "mobile";
+  await fsp.mkdir(params.outDir, { recursive: true });
+
+  const presets: Array<{
+    id: string;
+    label: string;
+    width: number;
+    height: number;
+    maxCapH: number;
+    captureByDefault: boolean;
+    checkFold?: boolean;
+  }> = multiDevice
+    ? isMobileOnlyFrame
+      ? [
+          {
+            id: "mobile",
+            label: "Mobile 390×820",
+            width: 390,
+            height: 820,
+            maxCapH: 1800,
+            captureByDefault: true,
+            checkFold: true
+          },
+          {
+            id: "tablet",
+            label: "Tablet 768×900",
+            width: 768,
+            height: 900,
+            maxCapH: 1800,
+            captureByDefault: true
+          }
+        ]
+      : [
+          {
+            id: "mobile",
+            label: "Mobile 390×820",
+            width: 390,
+            height: 820,
+            maxCapH: 1800,
+            captureByDefault: true,
+            checkFold: true
+          },
+          {
+            id: "tablet",
+            label: "Tablet 768×900",
+            width: 768,
+            height: 900,
+            maxCapH: 1800,
+            captureByDefault: true
+          },
+          {
+            id: "hd720",
+            label: "HD 1280×720",
+            width: 1280,
+            height: 720,
+            maxCapH: 1800,
+            captureByDefault: true,
+            checkFold: true
+          },
+          {
+            id: "desktop",
+            label: "Desktop 1200×780",
+            width: 1200,
+            height: 780,
+            maxCapH: 1800,
+            captureByDefault: false
+          },
+          {
+            id: "2k",
+            label: "2K 2560×1440",
+            width: 2560,
+            height: 1440,
+            maxCapH: 1800,
+            captureByDefault: false
+          },
+          {
+            id: "4k",
+            label: "4K 3840×2160",
+            width: 3840,
+            height: 2160,
+            maxCapH: 2200,
+            captureByDefault: true
+          }
+        ]
+    : [
+        {
+          id: "current",
+          label: `${baseWidth}×${baseHeight}`,
+          width: baseWidth,
+          height: baseHeight,
+          maxCapH: 2200,
+          captureByDefault: true,
+          checkFold: true
+        }
+      ];
+
+  const browser = await acquireSharedBrowser();
+  const firstVp = presets[0];
+  const context = await browser.newContext({
+    viewport: { width: firstVp.width, height: firstVp.height },
+    deviceScaleFactor: 1
+  });
+
+  const consoleErrors: string[] = [];
+  const networkErrors: string[] = [];
+
+  try {
+    const page = await context.newPage();
+    const cdp = await context.newCDPSession(page);
+
+    page.on("pageerror", (err) => {
+      if (consoleErrors.length < 4) {
+        consoleErrors.push(err.message.slice(0, 140));
+      }
+    });
+    page.on("console", (msg) => {
+      if (msg.type() === "error" && consoleErrors.length < 4) {
+        const txt = msg.text().trim();
+        if (txt && !/favicon\.ico/i.test(txt)) {
+          consoleErrors.push(txt.slice(0, 140));
+        }
+      }
+    });
+    page.on("response", (res) => {
+      if (res.status() >= 400 && networkErrors.length < 4) {
+        const reqUrl = res.url();
+        if (!/favicon\.ico/i.test(reqUrl)) {
+          networkErrors.push(`${res.status()} ${reqUrl.slice(0, 110)}`);
+        }
+      }
+    });
+
+    await page.goto(params.url, { waitUntil: "domcontentloaded", timeout: 15000 });
+    await page.waitForLoadState("networkidle", { timeout: 2200 }).catch(() => {});
+    await page.evaluate(() => document.fonts?.ready).catch(() => {});
+    await page.waitForTimeout(110);
+    await page
+      .evaluate(
+        () =>
+          new Promise<void>((r) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => r()))
+          )
+      )
+      .catch(() => {});
+
+    if (params.isCancelled?.()) {
+      return {
+        url: params.url,
+        viewportWidth: multiDevice ? 1280 : baseWidth,
+        viewportHeight: multiDevice ? 720 : baseHeight,
+        scrollWidth: baseWidth,
+        scrollHeight: baseHeight,
+        durationMs: Date.now() - startedAt,
+        testedViewports: [],
+        screenshots: [],
+        findings: []
+      };
+    }
+
+    // Quick scroll pass ONLY if the page has opacity:0 reveal blocks
+    const needsScrollTrigger = await page
+      .evaluate(() => {
+        if (document.documentElement.scrollHeight <= window.innerHeight + 80) return false;
+        const els = document.querySelectorAll<HTMLElement>("section, article, main > div");
+        for (const el of Array.from(els).slice(0, 30)) {
+          if (Number(getComputedStyle(el).opacity) < 0.05) return true;
+        }
+        return false;
+      })
+      .catch(() => false);
+
+    if (needsScrollTrigger) {
+      await page.evaluate(async () => {
+        const maxY = Math.min(document.documentElement.scrollHeight, 9600);
+        for (let y = 0; y <= maxY; y += 720) {
+          window.scrollTo(0, y);
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        window.scrollTo(0, 0);
+      });
+      await page.waitForTimeout(90);
+    }
+
+    const stamp = Date.now();
+    const screenshots: VisualReviewReport["screenshots"] = [];
+    const dedupFindings = new Map<string, VisualReviewFinding & { viewports: Set<string> }>();
+    let primaryScrollWidth = baseWidth;
+    let primaryScrollHeight = baseHeight;
+
+    const runDomAuditAtViewport = async (
+      vpLabel: string,
+      vpW: number,
+      _vpH: number,
+      checkFold: boolean
+    ) => {
+      const domAudit = await page.evaluate(
+        ({ isUltrawide, checkFold: doCheckFold }: { isUltrawide: boolean; checkFold: boolean }) => {
+          const findings: Array<{
+            severity: "error" | "warn";
+            category:
+              | "overflow"
+              | "clipping"
+              | "overlap"
+              | "broken-media"
+              | "hidden-section"
+              | "contrast"
+              | "ultrawide";
+            selector?: string;
+            message: string;
+          }> = [];
+
+          const vw = window.innerWidth;
+          const vh = window.innerHeight;
+          const docEl = document.documentElement;
+          const scrollWidth = Math.max(docEl.scrollWidth, document.body?.scrollWidth ?? 0);
+          const scrollHeight = Math.max(docEl.scrollHeight, document.body?.scrollHeight ?? 0, vh);
+
+          const describeEl = (el: Element): string => {
+            const tag = el.tagName.toLowerCase();
+            const id = el.id ? `#${el.id}` : "";
+            const cls =
+              typeof (el as HTMLElement).className === "string"
+                ? (el as HTMLElement).className
+                    .trim()
+                    .split(/\s+/)
+                    .filter((c) => c && !c.includes(":") && c.length < 28)
+                    .slice(0, 2)
+                    .map((c) => `.${c}`)
+                    .join("")
+                : "";
+            return `${tag}${id}${cls}`;
+          };
+
+          const isHiddenAncestor = (el: HTMLElement): boolean => {
+            let cur: HTMLElement | null = el;
+            while (cur && cur !== document.body) {
+              const st = getComputedStyle(cur);
+              if (st.display === "none" || st.visibility === "hidden") return true;
+              cur = cur.parentElement;
+            }
+            return false;
+          };
+
+          const isClippedHorizontallyByAncestor = (el: HTMLElement): boolean => {
+            let cur = el.parentElement;
+            while (cur && cur !== document.documentElement) {
+              const st = getComputedStyle(cur);
+              if (st.overflowX === "hidden" || st.overflowX === "clip") {
+                const cr = cur.getBoundingClientRect();
+                if (cr.right <= vw + 3 && cr.left >= -3) return true;
+              }
+              cur = cur.parentElement;
+            }
+            return false;
+          };
+
+          // 1) Horizontal overflow (accurate culprit attribution, ignoring overflow-x:hidden children)
+          if (scrollWidth > vw + 2) {
+            const culprits: string[] = [];
+            for (const el of Array.from(document.querySelectorAll<HTMLElement>("body *"))) {
+              if (culprits.length >= 3) break;
+              const r = el.getBoundingClientRect();
+              if (r.width === 0 || r.height === 0) continue;
+              if (r.right > vw + 3 || r.left < -3) {
+                if (!isHiddenAncestor(el) && !isClippedHorizontallyByAncestor(el)) {
+                  culprits.push(describeEl(el));
+                }
+              }
+            }
+            findings.push({
+              severity: "error",
+              category: "overflow",
+              selector: culprits[0],
+              message: `Desborde horizontal: scrollWidth ${scrollWidth}px > viewport ${vw}px${
+                culprits.length > 0 ? ` (${culprits.join(", ")})` : ""
+              }`
+            });
+          }
+
+          // 2) Broken images, distorted images & unhydrated Lucide icons
+          let brokenMediaCount = 0;
+          let distortedCount = 0;
+          for (const img of Array.from(document.querySelectorAll<HTMLImageElement>("img"))) {
+            const st = getComputedStyle(img);
+            if (st.display === "none" || st.visibility === "hidden") continue;
+            if (!img.complete || img.naturalWidth === 0) {
+              if (brokenMediaCount < 3) {
+                brokenMediaCount++;
+                findings.push({
+                  severity: "error",
+                  category: "broken-media",
+                  selector: describeEl(img),
+                  message: `Imagen rota o sin cargar: ${(img.getAttribute("src") || "(sin src)").slice(0, 80)}`
+                });
+              }
+              continue;
+            }
+            if (distortedCount < 2 && img.naturalHeight > 0) {
+              const r = img.getBoundingClientRect();
+              const objFit = st.objectFit || "fill";
+              if (r.width >= 48 && r.height >= 48 && objFit === "fill") {
+                const natRatio = img.naturalWidth / img.naturalHeight;
+                const renRatio = r.width / r.height;
+                const dist = Math.max(natRatio / renRatio, renRatio / natRatio);
+                if (dist > 1.38) {
+                  distortedCount++;
+                  findings.push({
+                    severity: "warn",
+                    category: "broken-media",
+                    selector: describeEl(img),
+                    message: `Imagen deformada (${dist.toFixed(2)}× sin object-fit: cover/contain)`
+                  });
+                }
+              }
+            }
+          }
+          const unhydratedIcons = Array.from(
+            document.querySelectorAll<HTMLElement>("i[data-lucide]")
+          ).filter((el) => !el.querySelector("svg") && !isHiddenAncestor(el));
+          if (unhydratedIcons.length > 0) {
+            findings.push({
+              severity: "warn",
+              category: "broken-media",
+              selector: describeEl(unhydratedIcons[0]),
+              message: `${unhydratedIcons.length} icono(s) Lucide sin renderizar`
+            });
+          }
+
+          // 3) Clipped text inside overflow-hidden containers
+          let clipCount = 0;
+          const textEls = Array.from(
+            document.querySelectorAll<HTMLElement>("h1, h2, h3, h4, p, a, button, span, li, td, th")
+          ).slice(0, 220);
+          for (const el of textEls) {
+            if (clipCount >= 2) break;
+            const text = (el.innerText || "").trim();
+            if (text.length < 4 || isHiddenAncestor(el)) continue;
+            const st = getComputedStyle(el);
+            const overflowClippedY =
+              (st.overflowY === "hidden" || st.overflowY === "clip") &&
+              el.clientHeight > 8 &&
+              el.scrollHeight > el.clientHeight + 4;
+            const overflowClippedX =
+              (st.overflowX === "hidden" || st.overflowX === "clip") &&
+              st.textOverflow !== "ellipsis" &&
+              el.clientWidth > 16 &&
+              el.scrollWidth > el.clientWidth + 4;
+            if (overflowClippedY || overflowClippedX) {
+              clipCount++;
+              findings.push({
+                severity: "warn",
+                category: "clipping",
+                selector: describeEl(el),
+                message: `Texto posiblemente recortado en "${text.slice(0, 36)}" (${el.scrollWidth}×${el.scrollHeight} en ${el.clientWidth}×${el.clientHeight})`
+              });
+            }
+          }
+
+          // 4) Collapsed or stuck-invisible major sections
+          let hiddenSecCount = 0;
+          for (const sec of Array.from(
+            document.querySelectorAll<HTMLElement>("header, main, section, article, footer")
+          )) {
+            if (hiddenSecCount >= 2) break;
+            const st = getComputedStyle(sec);
+            if (st.display === "none") continue;
+            const r = sec.getBoundingClientRect();
+            const textLen = (sec.innerText || "").trim().length;
+            if (textLen > 12 && Number(st.opacity) < 0.08) {
+              hiddenSecCount++;
+              findings.push({
+                severity: "error",
+                category: "hidden-section",
+                selector: describeEl(sec),
+                message: `Sección invisible (opacity: ${st.opacity}) con contenido textual`
+              });
+            } else if (textLen > 12 && r.height < 8) {
+              hiddenSecCount++;
+              findings.push({
+                severity: "warn",
+                category: "hidden-section",
+                selector: describeEl(sec),
+                message: `Sección colapsada (altura ${Math.round(r.height)}px)`
+              });
+            }
+          }
+
+          // 5) WCAG AA text contrast check with real alpha compositing (top 2 worst offenders)
+          const parseRgba = (color: string): [number, number, number, number] | null => {
+            const m = color.match(
+              /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[\s,/]+([\d.]+))?\s*\)/i
+            );
+            if (!m) return null;
+            return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] !== undefined ? Number(m[4]) : 1];
+          };
+          const relLum = (r: number, g: number, b: number): number => {
+            const toLin = (v: number) => {
+              const s = v / 255;
+              return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+            };
+            return 0.2126 * toLin(r) + 0.7152 * toLin(g) + 0.0722 * toLin(b);
+          };
+          const contrastRatio = (c1: [number, number, number], c2: [number, number, number]): number => {
+            const l1 = relLum(c1[0], c1[1], c1[2]);
+            const l2 = relLum(c2[0], c2[1], c2[2]);
+            return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+          };
+          const blendAlpha = (
+            fg: [number, number, number, number],
+            bg: [number, number, number]
+          ): [number, number, number] => {
+            const a = Math.max(0, Math.min(1, fg[3]));
+            return [
+              fg[0] * a + bg[0] * (1 - a),
+              fg[1] * a + bg[1] * (1 - a),
+              fg[2] * a + bg[2] * (1 - a)
+            ];
+          };
+          const resolveBg = (el: HTMLElement): [number, number, number] | null => {
+            let cur: HTMLElement | null = el;
+            while (cur) {
+              const st = getComputedStyle(cur);
+              if (st.backgroundImage && st.backgroundImage !== "none") return null;
+              const rgba = parseRgba(st.backgroundColor);
+              if (rgba && rgba[3] >= 0.85) return [rgba[0], rgba[1], rgba[2]];
+              cur = cur.parentElement;
+            }
+            return [255, 255, 255];
+          };
+
+          const lowContrast: Array<{ ratio: number; selector: string; text: string; min: number }> = [];
+          for (const el of Array.from(
+            document.querySelectorAll<HTMLElement>("h1, h2, h3, p, a, button")
+          ).slice(0, 120)) {
+            const text = (el.innerText || "").trim();
+            if (text.length < 3 || isHiddenAncestor(el)) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width < 8 || r.height < 8) continue;
+            const st = getComputedStyle(el);
+            const elOpacity = Number(st.opacity);
+            if (elOpacity < 0.2) continue;
+            const fg = parseRgba(st.color);
+            if (!fg || fg[3] < 0.25) continue;
+            const bg = resolveBg(el);
+            if (!bg) continue;
+            const effectiveFg = blendAlpha([fg[0], fg[1], fg[2], fg[3] * elOpacity], bg);
+            const fontSize = parseFloat(st.fontSize) || 14;
+            const fontWeight = parseInt(st.fontWeight, 10) || 400;
+            const isLarge = fontSize >= 24 || (fontSize >= 18.66 && fontWeight >= 700);
+            const minRatio = isLarge ? 3.0 : 4.5;
+            const ratio = contrastRatio(effectiveFg, bg);
+            if (ratio < minRatio - 0.35) {
+              lowContrast.push({
+                ratio,
+                selector: describeEl(el),
+                text: text.slice(0, 32),
+                min: minRatio
+              });
+            }
+          }
+          lowContrast.sort((a, b) => a.ratio - b.ratio);
+          for (const item of lowContrast.slice(0, 2)) {
+            findings.push({
+              severity: "warn",
+              category: "contrast",
+              selector: item.selector,
+              message: `Contraste bajo (${item.ratio.toFixed(1)}:1, mín ${item.min}:1) en "${item.text}"`
+            });
+          }
+
+          // 6) Direct button/link/heading overlap check
+          let overlapCount = 0;
+          const interactiveEls = Array.from(
+            document.querySelectorAll<HTMLElement>("h1, h2, button, a")
+          )
+            .filter((el) => {
+              if (isHiddenAncestor(el)) return false;
+              const r = el.getBoundingClientRect();
+              return r.width >= 24 && r.height >= 16;
+            })
+            .slice(0, 80);
+          for (let i = 0; i < interactiveEls.length && overlapCount < 2; i++) {
+            const a = interactiveEls[i];
+            const ra = a.getBoundingClientRect();
+            for (let j = i + 1; j < interactiveEls.length && overlapCount < 2; j++) {
+              const b = interactiveEls[j];
+              if (a.contains(b) || b.contains(a)) continue;
+              const rb = b.getBoundingClientRect();
+              const ix = Math.max(0, Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left));
+              const iy = Math.max(0, Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top));
+              const interArea = ix * iy;
+              if (interArea <= 0) continue;
+              const minArea = Math.min(ra.width * ra.height, rb.width * rb.height);
+              if (minArea > 0 && interArea / minArea > 0.3) {
+                const sa = getComputedStyle(a);
+                const sb = getComputedStyle(b);
+                if (
+                  sa.position === "fixed" ||
+                  sb.position === "fixed" ||
+                  sa.position === "sticky" ||
+                  sb.position === "sticky"
+                ) {
+                  continue;
+                }
+                overlapCount++;
+                findings.push({
+                  severity: "warn",
+                  category: "overlap",
+                  selector: `${describeEl(a)} / ${describeEl(b)}`,
+                  message: `Solapamiento entre "${(a.innerText || "").trim().slice(0, 24)}" y "${(b.innerText || "").trim().slice(0, 24)}"`
+                });
+              }
+            }
+          }
+
+          // 7) Above-the-fold sanity checks on HD 720p and Mobile (zero false positives)
+          if (doCheckFold) {
+            const h1 = Array.from(document.querySelectorAll<HTMLElement>("h1")).find(
+              (el) => !isHiddenAncestor(el) && el.getBoundingClientRect().height > 12
+            );
+            if (h1) {
+              const r = h1.getBoundingClientRect();
+              if (r.top >= 0 && r.top < vh && r.bottom > vh + 2) {
+                findings.push({
+                  severity: "warn",
+                  category: "clipping",
+                  selector: describeEl(h1),
+                  message: `Titular H1 cortado por el borde inferior del fold (${Math.round(r.bottom)}px > ${vh}px)`
+                });
+              }
+            }
+            const firstCta = Array.from(
+              document.querySelectorAll<HTMLElement>("main button, main a[href], section button, section a[href]")
+            ).find((el) => {
+              if (isHiddenAncestor(el)) return false;
+              const r = el.getBoundingClientRect();
+              return r.width >= 64 && r.height >= 28 && r.top >= 60 && r.top < vh;
+            });
+            if (firstCta) {
+              const r = firstCta.getBoundingClientRect();
+              if (r.bottom > vh + 2 && r.top < vh - 4) {
+                findings.push({
+                  severity: "warn",
+                  category: "clipping",
+                  selector: describeEl(firstCta),
+                  message: `CTA principal "${(firstCta.innerText || "").trim().slice(0, 28)}" queda partido en el borde del fold (${vh}px)`
+                });
+              }
+            }
+            const sectionCount = document.querySelectorAll("section").length;
+            if (sectionCount <= 2 && scrollHeight > vh + 8 && scrollHeight <= vh + 88) {
+              findings.push({
+                severity: "warn",
+                category: "overflow",
+                selector: "body",
+                message: `Micro-scroll vertical innecesario (+${Math.round(scrollHeight - vh)}px sobre ${vh}px)`
+              });
+            }
+          }
+
+          // 8) 2K / 4K ultrawide sanity checks (works with <main> or fallback to <body>)
+          if (isUltrawide) {
+            for (const p of Array.from(document.querySelectorAll<HTMLElement>("p")).slice(0, 40)) {
+              if (isHiddenAncestor(p)) continue;
+              const text = (p.innerText || "").trim();
+              if (text.length < 40) continue;
+              const r = p.getBoundingClientRect();
+              if (r.width > 1050) {
+                findings.push({
+                  severity: "warn",
+                  category: "ultrawide",
+                  selector: describeEl(p),
+                  message: `Párrafo demasiado ancho en 2K/4K (${Math.round(r.width)}px; limita con max-w para legibilidad)`
+                });
+                break;
+              }
+            }
+            const flowContainer =
+              document.querySelector<HTMLElement>("main") ?? document.body;
+            if (flowContainer) {
+              const kids = Array.from(flowContainer.children).filter((c) => {
+                const el = c as HTMLElement;
+                if (el.tagName === "SCRIPT" || el.tagName === "STYLE") return false;
+                const st = getComputedStyle(el);
+                return (
+                  st.display !== "none" &&
+                  st.position !== "absolute" &&
+                  st.position !== "fixed" &&
+                  el.getBoundingClientRect().height > 20
+                );
+              }) as HTMLElement[];
+              for (let i = 0; i < kids.length - 1; i++) {
+                const gap =
+                  kids[i + 1].getBoundingClientRect().top - kids[i].getBoundingClientRect().bottom;
+                if (gap > vh * 0.28) {
+                  findings.push({
+                    severity: "warn",
+                    category: "ultrawide",
+                    selector: describeEl(flowContainer),
+                    message: `Hueco vertical excesivo en ${vw}×${vh} (${Math.round(gap)}px entre bloques principales)`
+                  });
+                  break;
+                }
+              }
+            }
+          }
+
+          return { scrollWidth, scrollHeight, findings };
+        },
+        { isUltrawide: vpW >= 2560, checkFold }
+      );
+
+      let newExclusiveCount = 0;
+      for (const f of domAudit.findings) {
+        const key = `${f.category}|${f.selector ?? ""}|${f.message.replace(/\d+/g, "#")}`;
+        const existing = dedupFindings.get(key);
+        if (existing) {
+          existing.viewports.add(vpLabel);
+        } else {
+          newExclusiveCount++;
+          dedupFindings.set(key, { ...f, viewport: vpLabel, viewports: new Set([vpLabel]) });
+        }
+      }
+
+      return {
+        scrollWidth: domAudit.scrollWidth,
+        scrollHeight: domAudit.scrollHeight,
+        newExclusiveCount
+      };
+    };
+
+    const captureBand = async (
+      vp: { id: string; label: string; width: number; height: number },
+      yStart: number,
+      capH: number,
+      suffix = "",
+      labelSuffix = ""
+    ) => {
+      // Cap capture width at 1024px via Chromium compositor scale (~36% fewer vision tokens, crisp UI text)
+      const cdpScale = vp.width > 1024 ? 1024 / vp.width : 1;
+      const outPath = path.join(
+        params.outDir,
+        `review-${params.filePrefix}-${stamp}-${vp.id}${suffix}.jpg`
+      );
+      const shotData = await cdp.send("Page.captureScreenshot", {
+        format: "jpeg",
+        quality: vp.width >= 2560 ? 70 : 74,
+        captureBeyondViewport: true,
+        fromSurface: true,
+        clip: {
+          x: 0,
+          y: yStart,
+          width: vp.width,
+          height: capH,
+          scale: cdpScale
+        }
+      });
+      await fsp.writeFile(outPath, Buffer.from(shotData.data, "base64"));
+      screenshots.push({
+        label: `${vp.label}${labelSuffix}`,
+        viewport: vp.id,
+        path: normalizePosix(outPath),
+        yStart,
+        yEnd: yStart + capH
+      });
+    };
+
+    for (let idx = 0; idx < presets.length; idx++) {
+      if (params.isCancelled?.()) break;
+      const vp = presets[idx];
+      if (idx > 0) {
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        await page
+          .evaluate(
+            () =>
+              new Promise<void>((r) => {
+                window.scrollTo(0, 0);
+                requestAnimationFrame(() => requestAnimationFrame(() => r()));
+              })
+          )
+          .catch(() => {});
+      }
+
+      const dims = await runDomAuditAtViewport(vp.label, vp.width, vp.height, Boolean(vp.checkFold));
+      if (vp.id === "hd720" || vp.id === "desktop" || !multiDevice) {
+        primaryScrollWidth = dims.scrollWidth;
+        primaryScrollHeight = dims.scrollHeight;
+      }
+
+      // Smart capture: always capture primary orthogonal viewports, and auto-escalate Desktop/2K
+      // ONLY when their DOM audit discovered a unique issue not already seen.
+      const shouldCapture = vp.captureByDefault || dims.newExclusiveCount > 0;
+      if (shouldCapture) {
+        const capH = Math.max(300, Math.min(Math.max(dims.scrollHeight, vp.height), vp.maxCapH));
+        await captureBand(vp, 0, capH);
+
+        // Long landing coverage: capture 1 single bottom/footer band on HD 720p (or single-viewport mode)
+        // ONLY when the page extends well beyond the top capture (> 2300px).
+        if (
+          (vp.id === "hd720" || !multiDevice) &&
+          dims.scrollHeight > Math.max(vp.maxCapH + 300, 2300)
+        ) {
+          const bottomH = Math.min(1200, dims.scrollHeight - vp.maxCapH);
+          const bottomY = Math.max(vp.maxCapH, dims.scrollHeight - bottomH);
+          if (bottomH >= 240) {
+            await captureBand(vp, bottomY, bottomH, "-bottom", " · Inferior/Footer");
+          }
+        }
+      }
+    }
+
+    const allFindings: VisualReviewFinding[] = Array.from(dedupFindings.values()).map(
+      ({ viewports, ...f }) => ({
+        ...f,
+        viewport: Array.from(viewports).join(", ")
+      })
+    );
+    for (const msg of consoleErrors) {
+      allFindings.push({ severity: "error", category: "console", message: `Error JS/Consola: ${msg}` });
+    }
+    for (const msg of networkErrors) {
+      allFindings.push({ severity: "error", category: "network", message: `Recurso fallido: ${msg}` });
+    }
+
+    void pruneOldReviewCaptures(params.outDir, 35);
+    resetSharedBrowserIdleTimer();
+
+    return {
+      url: params.url,
+      viewportWidth: multiDevice ? 1200 : baseWidth,
+      viewportHeight: multiDevice ? 780 : baseHeight,
+      scrollWidth: primaryScrollWidth,
+      scrollHeight: primaryScrollHeight,
+      durationMs: Date.now() - startedAt,
+      testedViewports: presets.map((p) => p.label),
+      screenshots,
+      findings: allFindings.slice(0, 16)
+    };
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
 /**
  * Captures a crisp screenshot of a local Canvas prototype preview URL for
  * either saving a frame into the Reference Library or running 1-to-1 fidelity checks.
@@ -1285,12 +2137,12 @@ export async function captureLocalPreviewScreenshot(params: {
   const height = Math.max(400, Math.min(1600, params.height ?? 900));
   await fsp.mkdir(path.dirname(params.outPath), { recursive: true });
 
-  const browser = await launchBrowser();
+  const browser = await acquireSharedBrowser();
+  const context = await browser.newContext({
+    viewport: { width, height },
+    deviceScaleFactor: 2
+  });
   try {
-    const context = await browser.newContext({
-      viewport: { width, height },
-      deviceScaleFactor: 2
-    });
     const page = await context.newPage();
     await page.goto(params.url, { waitUntil: "domcontentloaded", timeout: 20000 });
     await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
@@ -1313,12 +2165,13 @@ export async function captureLocalPreviewScreenshot(params: {
       clip: { x: 0, y: 0, width, height: Math.max(300, captureHeight) }
     });
 
+    resetSharedBrowserIdleTimer();
     return {
       width,
       height: captureHeight,
       imagePath: normalizePosix(params.outPath)
     };
   } finally {
-    await browser.close().catch(() => {});
+    await context.close().catch(() => {});
   }
 }

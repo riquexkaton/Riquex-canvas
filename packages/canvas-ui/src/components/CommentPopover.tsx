@@ -159,11 +159,13 @@ export function CommentPopover() {
     ? prototypes.find((p) => p.id === draftComment.prototypeId) ?? null
     : null;
 
+  const isCanvasNote = draftComment.anchorType === "canvas";
+
   const hasLinkedTarget = targetProto
     ? Boolean(targetProto.linkedConversationId || activeConversationId)
     : Boolean(activeConversationId);
 
-  const willTriggerImmediately = autoRun && hasLinkedTarget;
+  const willTriggerImmediately = !isCanvasNote && autoRun && hasLinkedTarget;
 
   const selectedOption = selectedCommand
     ? ELEMENT_COMMAND_OPTIONS.find((opt) => opt.id === selectedCommand) ?? null
@@ -189,7 +191,7 @@ export function CommentPopover() {
           y: draftComment.y,
           body: body.trim(),
           dom: draftComment.dom,
-          autoDispatch: autoRun,
+          autoDispatch: isCanvasNote ? false : autoRun,
           activeConversationId
         })
       });
@@ -198,7 +200,9 @@ export function CommentPopover() {
         upsertComment(data.comment);
         setSelectedCommentId(null);
         setDraftComment(null);
-        if (willTriggerImmediately) {
+        if (isCanvasNote) {
+          showToast("Nota fijada en el canvas", "info");
+        } else if (willTriggerImmediately) {
           showToast("Enviado a Antigravity — editando…", "success");
         } else if (!hasLinkedTarget) {
           showToast("Guardado sin envío: vincula el frame al chat.", "warn");
@@ -286,14 +290,21 @@ export function CommentPopover() {
                 }
               }}
               placeholder={
-                selectedOption
-                  ? `Nota opcional para /${selectedOption.id}…`
-                  : "Escribe un comentario…"
+                isCanvasNote
+                  ? "Deja una nota en el canvas…"
+                  : selectedOption
+                    ? `Nota opcional para /${selectedOption.id}…`
+                    : "Escribe un comentario…"
               }
               className="w-full resize-none border-0 bg-transparent pr-1 text-[12.5px] leading-snug text-[var(--cs-ink)] placeholder-[var(--cs-ink-3)] outline-none"
             />
 
             <div className="mt-2 flex items-center justify-between gap-2">
+              {isCanvasNote ? (
+                <span className="rounded-full bg-[var(--cs-shell)]/75 px-2.5 py-1 text-[10.5px] font-medium text-[var(--cs-ink-3)]">
+                  Pin libre (nota)
+                </span>
+              ) : (
               <div className="relative">
                 <div className="flex items-center gap-1">
                   <button
@@ -425,6 +436,7 @@ export function CommentPopover() {
                   </AnimatePresence>
                 </FloatingPortal>
               </div>
+              )}
 
               <motion.button
                 whileTap={{ scale: 0.9 }}

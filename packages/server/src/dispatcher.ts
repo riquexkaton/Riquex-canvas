@@ -9,7 +9,10 @@ import {
   IMPECCABLE_COMMANDS,
   ImpeccableRunInput,
   PrototypeMeta,
-  ReferenceMode
+  REFERENCE_CATEGORIES,
+  ReferenceMode,
+  VisualReviewMode,
+  VisualReviewReport
 } from "@riquex/shared";
 import { CanvasStore } from "./store.js";
 
@@ -17,7 +20,11 @@ const __dispDirname = path.dirname(fileURLToPath(import.meta.url));
 
 function resolveImpeccableRoot(): string {
   const home = process.env.USERPROFILE || process.env.HOME || "";
+  const pluginRoot = process.env.RIQUEX_PLUGIN_ROOT || "";
   const candidates = [
+    ...(pluginRoot ? [path.join(pluginRoot, "skills", "impeccable")] : []),
+    path.resolve(__dispDirname, "..", "..", "..", "skills", "impeccable"),
+    path.resolve(__dispDirname, "..", "..", "skills", "impeccable"),
     path.resolve(__dispDirname, "..", "..", "..", "bundled-skills", "impeccable"),
     path.resolve(__dispDirname, "..", "..", "..", "antigravity-plugin", "skills", "impeccable"),
     ...(home
@@ -358,6 +365,13 @@ export class AntigravityDispatcher {
             targetConversationId,
             prompt
           ]);
+          // Free canvas pins have no prototype file to watch; resolve once delivered so they never spin forever
+          if (!prototype) {
+            for (const c of latestList) {
+              const resolved = await this.store.updateComment(c.id, { status: "resolved" });
+              if (resolved) this.onCommentChanged(resolved);
+            }
+          }
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           for (const c of latestList) {
@@ -610,7 +624,7 @@ export class AntigravityDispatcher {
         ];
       }),
       ``,
-      `Campos a mejorar en cada \`meta.json\`: \`title\` (descriptivo y preciso), \`category\` (corregir si aplica), \`register\` (\`brand\`|\`product\`), \`tone\` (\`dark\`|\`light\`|\`tinted\`), \`density\` (\`airy\`|\`balanced\`|\`dense\`), \`industries\` (3–5), \`tags\` (4–6 en inglés/kebab-case), \`layoutAnatomy\` (descripción estructural concreta), \`whyItWorks\` (2–4 puntos de dirección de arte reales), \`avoidCopying\` (1–3 advertencias concretas) y \`"curatedBy": "ai"\`.`
+      `Campos a mejorar en cada \`meta.json\`: \`title\` (descriptivo y preciso), \`category\` (DEBE ser uno de: ${REFERENCE_CATEGORIES.map((c) => `\`${c}\``).join(" | ")}), \`register\` (\`brand\`|\`product\`), \`tone\` (\`dark\`|\`light\`|\`tinted\`), \`density\` (\`airy\`|\`balanced\`|\`dense\`), \`industries\` (3–5), \`tags\` (4–6 en inglés/kebab-case), \`layoutAnatomy\` (descripción estructural concreta), \`whyItWorks\` (2–4 puntos de dirección de arte reales), \`avoidCopying\` (1–3 advertencias concretas), \`metrics\` (opcional: completa paleta/tipografía detectada respetando strings y números) y \`"curatedBy": "ai"\`.`
     ];
 
     const title =
@@ -686,6 +700,73 @@ export class AntigravityDispatcher {
       await this.runAgentApi([
         "send-message",
         `--title=Fidelidad: ${prototype.title}`,
+        targetConv,
+        lines.join("\n")
+      ]);
+      return { dispatched: true, conversationId: targetConv };
+    } catch (err) {
+      return {
+        dispatched: false,
+        reason: err instanceof Error ? err.message : String(err)
+      };
+    }
+  }
+
+  /**
+   * Manual Full-Page Visual + DOM Review (fast & low-token):
+   * Sends 0-token local DOM audit findings + 1–3 lightweight 1x JPEGs for a single-turn surgical pass.
+   */
+  async dispatchVisualReview(
+    conversationId: string | null,
+    prototype: PrototypeMeta,
+    report: VisualReviewReport,
+    mode: VisualReviewMode = "fix"
+  ): Promise<DispatchResult> {
+    const targetConv = conversationId ?? prototype.linkedConversationId ?? null;
+    if (!targetConv) {
+      return {
+        dispatched: false,
+        reason: "Vincula primero este frame a una conversación para ejecutar la revisión visual."
+      };
+    }
+
+    const filePath = this.store.prototypeHtmlPath(prototype.id).replace(/\\/g, "/");
+    const findingsBlock =
+      report.findings.length > 0
+        ? [
+            `Hallazgos DOM automáticos (${report.findings.length}):`,
+            ...report.findings.map(
+              (f, idx) =>
+                `${idx + 1}. [${f.severity.toUpperCase()}/${f.category}${
+                  f.viewport ? ` · ${f.viewport}` : ""
+                }]${f.selector ? ` \`${f.selector}\`:` : ""} ${f.message}`
+            )
+          ]
+        : [
+            `Auditoría DOM automática: 0 errores técnicos en todos los viewports (sin desborde, imágenes rotas ni errores JS).`
+          ];
+
+    const lines: string[] = [
+      `[Riquex Canvas — Revisión Visual Multi-Dispositivo${mode === "report" ? " (Solo diagnóstico)" : ""}]`,
+      `Archivo: ${filePath} (frame "${prototype.title}")`,
+      `Viewports auditados: ${report.testedViewports.join(" · ")}`,
+      ``,
+      ...findingsBlock,
+      ``,
+      `Capturas ligeras renderizadas (${report.screenshots.length} — lee TODAS junto a \`${filePath}\` en paralelo con \`read_file\` en tu primer turno):`,
+      ...report.screenshots.map(
+        (s, idx) => `${idx + 1}. **${s.label}** (${s.yStart}–${s.yEnd}px): ${s.path}`
+      ),
+      ``,
+      mode === "report"
+        ? `Inspecciona visualmente TODAS las capturas junto a los hallazgos DOM y devuelve una lista breve y priorizada de problemas reales por resolución (palabras partidas, solapamientos, cortes de fold en 720p/Mobile, proporciones, huecos excesivos en 2K/4K, contraste o desalineaciones) SIN editar el archivo todavía.`
+        : `En tu primer turno lee en paralelo las capturas Y \`${filePath}\` con \`read_file\`. Busca fallos reales: palabras partidas, solapamientos, elementos o CTA cortados en el fold (Mobile y HD 720p), contraste pobre, imágenes deformadas y en 2K/4K huecos excesivos o fondos cortos. Si hay fallos reales, corrígelos TODOS en el siguiente turno con \`edit_file\` quirúrgico sin romper ningún viewport y resume brevemente los ajustes. Si todos los viewports están limpios y no hay fallos reales, NO edites el archivo y confírmalo brevemente.`
+    ];
+
+    try {
+      await this.runAgentApi([
+        "send-message",
+        `--title=Revisión visual: ${prototype.title}`,
         targetConv,
         lines.join("\n")
       ]);

@@ -1,22 +1,39 @@
-import { useMemo } from "react";
-import { ViewportPortal } from "@xyflow/react";
+import { useMemo, useRef } from "react";
+import { useReactFlow, ViewportPortal } from "@xyflow/react";
 import { useShallow } from "zustand/react/shallow";
+import type { CanvasComment } from "@riquex/shared";
 import { useCanvasStore } from "../store/canvasStore";
+import { apiFetch } from "../lib/api";
 
 export function CommentPinsLayer() {
+  const { screenToFlowPosition } = useReactFlow();
+  const dragRef = useRef<{
+    id: string;
+    startClientX: number;
+    startClientY: number;
+    offsetX: number;
+    offsetY: number;
+    moved: boolean;
+    lastX: number;
+    lastY: number;
+  } | null>(null);
+  const suppressClickIdRef = useRef<string | null>(null);
+
   const {
     allComments,
     showPins,
     selectedCommentId,
     activeConversationId,
-    setSelectedCommentId
+    setSelectedCommentId,
+    upsertComment
   } = useCanvasStore(
     useShallow((s) => ({
       allComments: s.comments,
       showPins: s.showPins,
       selectedCommentId: s.selectedCommentId,
       activeConversationId: s.activeConversationId,
-      setSelectedCommentId: s.setSelectedCommentId
+      setSelectedCommentId: s.setSelectedCommentId,
+      upsertComment: s.upsertComment
     }))
   );
 
@@ -32,6 +49,57 @@ export function CommentPinsLayer() {
 
   if (!showPins || freeComments.length === 0) return null;
 
+  const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>, comment: CanvasComment) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    const startFlow = screenToFlowPosition({ x: e.clientX, y: e.clientY });
+    dragRef.current = {
+      id: comment.id,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      offsetX: comment.x - startFlow.x,
+      offsetY: comment.y - startFlow.y,
+      moved: false,
+      lastX: comment.x,
+      lastY: comment.y
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLButtonElement>, comment: CanvasComment) => {
+    const drag = dragRef.current;
+    if (!drag || drag.id !== comment.id) return;
+    e.stopPropagation();
+    const dist = Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY);
+    if (!drag.moved && dist < 4) return;
+    drag.moved = true;
+    const flow = screenToFlowPosition({ x: e.clientX, y: e.clientY });
+    const nextX = Math.round(flow.x + drag.offsetX);
+    const nextY = Math.round(flow.y + drag.offsetY);
+    if (nextX === drag.lastX && nextY === drag.lastY) return;
+    drag.lastX = nextX;
+    drag.lastY = nextY;
+    upsertComment({ ...comment, x: nextX, y: nextY });
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLButtonElement>, comment: CanvasComment) => {
+    const drag = dragRef.current;
+    if (!drag || drag.id !== comment.id) return;
+    e.stopPropagation();
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    dragRef.current = null;
+    if (drag.moved) {
+      suppressClickIdRef.current = comment.id;
+      void apiFetch(`api/comments/${comment.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ x: drag.lastX, y: drag.lastY })
+      });
+    }
+  };
+
   return (
     <ViewportPortal>
       <div className="pointer-events-none absolute left-0 top-0">
@@ -42,15 +110,25 @@ export function CommentPinsLayer() {
               key={comment.id}
               type="button"
               data-comment-pin-id={comment.id}
+              onPointerDown={(e) => handlePointerDown(e, comment)}
+              onPointerMove={(e) => handlePointerMove(e, comment)}
+              onPointerUp={(e) => handlePointerUp(e, comment)}
+              onPointerCancel={(e) => handlePointerUp(e, comment)}
               onClick={(e) => {
                 e.stopPropagation();
+                if (suppressClickIdRef.current === comment.id) {
+                  suppressClickIdRef.current = null;
+                  return;
+                }
                 setSelectedCommentId(selected ? null : comment.id);
               }}
               style={{
                 position: "absolute",
-                transform: `translate(${comment.x}px, ${comment.y}px) translate(-50%, -50%)`
+                left: `${comment.x}px`,
+                top: `${comment.y}px`,
+                translate: "-50% -50%"
               }}
-              className={`os-squircle pointer-events-auto flex h-8 min-w-8 items-center justify-center rounded-[15px] border-[2.5px] px-2 font-mono text-[11px] font-semibold transition hover:scale-105 ${
+              className={`nodrag nopan os-squircle pointer-events-auto flex h-8 min-w-8 cursor-grab items-center justify-center rounded-[15px] border-[2.5px] px-2 font-mono text-[11px] font-semibold transition-transform duration-150 hover:scale-105 active:cursor-grabbing ${
                 selected
                   ? "border-[var(--cs-shell)] bg-[var(--cs-primary)] text-[var(--cs-on-primary)]"
                   : "border-[var(--cs-primary)]/75 bg-[var(--cs-shell)] text-[var(--cs-ink)] hover:border-[var(--cs-primary)]"

@@ -13,6 +13,7 @@ import {
   PageDesignTokens,
   PageDesignTokensSchema,
   PrototypeMeta,
+  REFERENCE_CATEGORIES,
   ReferenceCategory,
   ReferenceRegister,
   ReferencesConfig,
@@ -27,6 +28,254 @@ import {
   UrlExtractionResultSchema
 } from "@riquex/shared";
 import { captureLocalPreviewScreenshot, extractUrlSections } from "./urlExtractor.js";
+
+const VALID_CATEGORY_SET = new Set<string>(REFERENCE_CATEGORIES);
+
+function coerceCategory(raw: unknown): ReferenceCategory {
+  if (typeof raw === "string") {
+    const clean = raw.trim().toLowerCase().replace(/[\s_]+/g, "-");
+    if (VALID_CATEGORY_SET.has(clean)) return clean as ReferenceCategory;
+    if (/^(mobile|mobile-app|app|app-ui|screen|screens|page|landing|fullpage|website|web)$/.test(clean)) {
+      return "full-page";
+    }
+    if (/^(nav|header|navigation|topbar|menu)$/.test(clean)) return "navbar";
+    if (/^(feature|features|section|benefits|value-prop)$/.test(clean)) return "feature-band";
+    if (/^(bento-grid|grid)$/.test(clean)) return "bento";
+    if (/^(editorial|index|archive|manifesto)$/.test(clean)) return "editorial-index";
+    if (/^(price|plans|tiers)$/.test(clean)) return "pricing";
+    if (/^(testimonials?|reviews?|logos|clients?)$/.test(clean)) return "social-proof";
+    if (/^(call-to-action|contact|banner)$/.test(clean)) return "cta";
+    if (/^(dashboard|admin|workspace|panel|shell)$/.test(clean)) return "dashboard-shell";
+    if (/^(table|datagrid|list|crud)$/.test(clean)) return "data-table";
+    if (/^(cards?|catalog|gallery|feed|profile)$/.test(clean)) return "card-system";
+    if (/^(widget|calculator|modal|form|component)$/.test(clean)) return "interactive-widget";
+  }
+  return "other";
+}
+
+function coerceRegister(raw: unknown): ReferenceRegister {
+  if (raw === "brand" || raw === "product") return raw;
+  if (typeof raw === "string" && /product|app|ui|saas|dashboard|mobile|tool|admin/i.test(raw)) {
+    return "product";
+  }
+  return "brand";
+}
+
+function coerceTone(raw: unknown): ReferenceTone {
+  if (raw === "light" || raw === "dark" || raw === "tinted") return raw;
+  if (typeof raw === "string") {
+    if (/oscuro|dark|black|night|noir/i.test(raw)) return "dark";
+    if (/claro|light|white|paper/i.test(raw)) return "light";
+    if (/tint|warm|cream|pastel|beige/i.test(raw)) return "tinted";
+  }
+  return "dark";
+}
+
+function coerceDensity(raw: unknown): "airy" | "balanced" | "dense" {
+  if (raw === "airy" || raw === "balanced" || raw === "dense") return raw;
+  if (typeof raw === "string") {
+    if (/air|spacious|open|minimal/i.test(raw)) return "airy";
+    if (/dens|compact|tight/i.test(raw)) return "dense";
+  }
+  return "balanced";
+}
+
+function coerceCuratedBy(raw: unknown): "auto" | "user" | "ai" {
+  if (raw === "auto" || raw === "user" || raw === "ai") return raw;
+  if (typeof raw === "string") {
+    if (/ai|ia|agent|antigravity/i.test(raw)) return "ai";
+    if (/auto/i.test(raw)) return "auto";
+  }
+  return "user";
+}
+
+function coerceSourceType(raw: unknown): "url" | "upload" | "canvas-frame" {
+  if (raw === "url" || raw === "upload" || raw === "canvas-frame") return raw;
+  return "upload";
+}
+
+function coerceStringList(raw: unknown, lowercase = false): string[] {
+  const arr = Array.isArray(raw)
+    ? raw
+    : typeof raw === "string"
+      ? raw.split(",")
+      : [];
+  const items = arr
+    .filter((x): x is string | number => typeof x === "string" || typeof x === "number")
+    .map((x) => String(x).trim())
+    .map((x) => (lowercase ? x.toLowerCase() : x))
+    .filter(Boolean);
+  return Array.from(new Set(items));
+}
+
+function coerceFiniteNumber(raw: unknown, fallback: number): number {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "string") {
+    const m = raw.trim().match(/-?\d+(?:\.\d+)?/);
+    if (m) {
+      const n = Number(m[0]);
+      if (Number.isFinite(n)) return n;
+    }
+  }
+  return fallback;
+}
+
+function coerceNullableNumber(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "string") {
+    const m = raw.trim().match(/-?\d+(?:\.\d+)?/);
+    if (m) {
+      const n = Number(m[0]);
+      if (Number.isFinite(n)) return n;
+    }
+  }
+  return null;
+}
+
+function coerceString(raw: unknown, fallback = ""): string {
+  if (typeof raw === "string") return raw;
+  if (typeof raw === "number" && Number.isFinite(raw)) return String(raw);
+  return fallback;
+}
+
+function normalizeMetrics(raw: unknown, fallbackTone: ReferenceTone) {
+  const src = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const layoutRaw = typeof src.layoutType === "string" ? src.layoutType.trim().toLowerCase() : "";
+  const layoutType: "grid" | "flex" | "block" =
+    layoutRaw === "grid" || layoutRaw === "flex" || layoutRaw === "block"
+      ? layoutRaw
+      : DEFAULT_REFERENCE_METRICS.layoutType;
+
+  return {
+    ...DEFAULT_REFERENCE_METRICS,
+    width: coerceFiniteNumber(src.width, DEFAULT_REFERENCE_METRICS.width),
+    height: coerceFiniteNumber(src.height, DEFAULT_REFERENCE_METRICS.height),
+    paddingY: coerceFiniteNumber(src.paddingY, DEFAULT_REFERENCE_METRICS.paddingY),
+    paddingTop: coerceFiniteNumber(src.paddingTop, DEFAULT_REFERENCE_METRICS.paddingTop),
+    paddingBottom: coerceFiniteNumber(src.paddingBottom, DEFAULT_REFERENCE_METRICS.paddingBottom),
+    paddingX: coerceFiniteNumber(src.paddingX, DEFAULT_REFERENCE_METRICS.paddingX),
+    maxWidth: coerceString(src.maxWidth, DEFAULT_REFERENCE_METRICS.maxWidth),
+    layoutType,
+    gridColumns: coerceString(src.gridColumns, ""),
+    gap: coerceString(src.gap, ""),
+    fontFamilies: coerceStringList(src.fontFamilies, false),
+    googleFontsUrls: coerceStringList(src.googleFontsUrls, false),
+    headingPx: coerceNullableNumber(src.headingPx),
+    headingWeight: coerceString(src.headingWeight, ""),
+    headingLineHeight: coerceString(src.headingLineHeight, ""),
+    headingLetterSpacing: coerceString(src.headingLetterSpacing, ""),
+    bodyPx: coerceNullableNumber(src.bodyPx),
+    eyebrowFont: coerceString(src.eyebrowFont, ""),
+    eyebrowPx: coerceNullableNumber(src.eyebrowPx),
+    buttonFont: coerceString(src.buttonFont, ""),
+    buttonPx: coerceNullableNumber(src.buttonPx),
+    borderRadius: coerceString(src.borderRadius, DEFAULT_REFERENCE_METRICS.borderRadius),
+    backgroundColor: coerceString(src.backgroundColor, ""),
+    backgroundGradient: coerceString(src.backgroundGradient, ""),
+    textColor: coerceString(src.textColor, ""),
+    mutedTextColor: coerceString(src.mutedTextColor, ""),
+    accentColor: coerceString(src.accentColor, ""),
+    borderColor: coerceString(src.borderColor, ""),
+    boxShadow: coerceString(src.boxShadow, ""),
+    sectionTone: src.sectionTone !== undefined ? coerceTone(src.sectionTone) : fallbackTone,
+    hasMedia: typeof src.hasMedia === "boolean" ? src.hasMedia : DEFAULT_REFERENCE_METRICS.hasMedia,
+    hasInteractive:
+      typeof src.hasInteractive === "boolean"
+        ? src.hasInteractive
+        : DEFAULT_REFERENCE_METRICS.hasInteractive,
+    truncated:
+      typeof src.truncated === "boolean" ? src.truncated : DEFAULT_REFERENCE_METRICS.truncated
+  };
+}
+
+function parseReferenceEntryResilient(
+  raw: unknown,
+  itemDir?: string
+): { entry: DesignReferenceEntry; normalized: boolean } | null {
+  if (!raw || typeof raw !== "object") return null;
+  const strict = DesignReferenceEntrySchema.safeParse(raw);
+  if (strict.success) {
+    return { entry: strict.data, normalized: false };
+  }
+
+  const obj = raw as Record<string, unknown>;
+  const idFromDir = itemDir ? path.basename(itemDir) : "";
+  const id = coerceString(obj.id, idFromDir).trim();
+  if (!id) return null;
+
+  const tone = coerceTone(obj.tone);
+  const category = coerceCategory(obj.category);
+  const now = new Date().toISOString();
+
+  let desktopImagePath = coerceString(obj.desktopImagePath, "").trim();
+  if (!desktopImagePath && itemDir) {
+    for (const ext of ["png", "jpg", "jpeg", "webp", "gif"]) {
+      const cand = path.join(itemDir, `desktop.${ext}`);
+      if (fs.existsSync(cand)) {
+        desktopImagePath = normalizePosix(cand);
+        break;
+      }
+    }
+  }
+  const notesFile =
+    coerceString(obj.notesFile, "").trim() ||
+    (itemDir ? normalizePosix(path.join(itemDir, "notes.md")) : "");
+
+  if (!desktopImagePath || !notesFile) return null;
+
+  const candidate = {
+    id,
+    title: coerceString(obj.title, id).trim() || id,
+    sourceUrl: coerceString(obj.sourceUrl, ""),
+    sourceHostname: coerceString(obj.sourceHostname, "captura-local") || "captura-local",
+    category,
+    register: coerceRegister(obj.register),
+    tone,
+    density: coerceDensity(obj.density),
+    curatedBy: coerceCuratedBy(obj.curatedBy),
+    sourceType: coerceSourceType(obj.sourceType),
+    industries: coerceStringList(obj.industries, true),
+    tags: coerceStringList(obj.tags, true),
+    layoutAnatomy:
+      coerceString(obj.layoutAnatomy, "").trim() ||
+      `Referencia visual (${category}, tono ${tone}).`,
+    whyItWorks: coerceStringList(obj.whyItWorks, false),
+    avoidCopying: coerceStringList(obj.avoidCopying, false),
+    userNotes: coerceString(obj.userNotes, "").trim(),
+    metrics: normalizeMetrics(obj.metrics, tone),
+    desktopImagePath,
+    mobileImagePath:
+      typeof obj.mobileImagePath === "string" && obj.mobileImagePath.trim()
+        ? obj.mobileImagePath.trim()
+        : null,
+    notesFile,
+    skeletonHtmlPath:
+      typeof obj.skeletonHtmlPath === "string" && obj.skeletonHtmlPath.trim()
+        ? obj.skeletonHtmlPath.trim()
+        : null,
+    designTokensPath:
+      typeof obj.designTokensPath === "string" && obj.designTokensPath.trim()
+        ? obj.designTokensPath.trim()
+        : null,
+    sectionImagePaths: coerceStringList(obj.sectionImagePaths, false),
+    createdAt: coerceString(obj.createdAt, now) || now,
+    updatedAt: coerceString(obj.updatedAt, now) || now,
+    usageCount: Math.max(0, Math.round(coerceFiniteNumber(obj.usageCount, 0))),
+    lastUsedAt:
+      typeof obj.lastUsedAt === "string" && obj.lastUsedAt.trim() ? obj.lastUsedAt.trim() : null
+  };
+
+  const reparsed = DesignReferenceEntrySchema.safeParse(candidate);
+  if (!reparsed.success) return null;
+  return { entry: reparsed.data, normalized: true };
+}
+
+export interface ReferenceWatchChange {
+  updatedIds: string[];
+  deletedIds: string[];
+  configChanged?: boolean;
+}
 
 function normalizePosix(p: string): string {
   return p.replace(/\\/g, "/");
@@ -202,6 +451,9 @@ export class ReferenceLibraryRegistry {
   readonly configFile: string;
   private watcher: FSWatcher | null = null;
   private suppressedMeta = new Map<string, number>();
+  private suppressedConfigUntil = 0;
+  private pendingItemTimers = new Map<string, NodeJS.Timeout>();
+  private pendingItemChanges = new Map<string, Set<string>>();
 
   constructor(customRootDir?: string) {
     const home = process.env.USERPROFILE || process.env.HOME || os.homedir();
@@ -229,50 +481,198 @@ export class ReferenceLibraryRegistry {
     return true;
   }
 
-  /**
-   * Watches ~/.riquex-canvas/references/items/*\/meta.json so native edit_file
-   * curation by Antigravity automatically regenerates notes.md, rebuilds index.json,
-   * and pushes realtime updates to the Canvas UI.
-   */
-  startWatcher(onUpdated: () => void): void {
-    if (this.watcher) return;
-    fs.mkdirSync(this.itemsDir, { recursive: true });
-    this.watcher = chokidar.watch(this.itemsDir, {
-      ignoreInitial: true,
-      depth: 2,
-      awaitWriteFinish: { stabilityThreshold: 220, pollInterval: 60 }
-    });
+  private async readTokensForEntry(entry: DesignReferenceEntry): Promise<PageDesignTokens | null> {
+    if (!entry.designTokensPath || !fs.existsSync(entry.designTokensPath)) return null;
+    try {
+      const tRaw = await fsp.readFile(entry.designTokensPath, "utf-8");
+      const tParsed = PageDesignTokensSchema.safeParse(tRaw ? JSON.parse(tRaw) : null);
+      return tParsed.success ? tParsed.data : null;
+    } catch {
+      return null;
+    }
+  }
 
-    const handleMetaChange = async (filePath: string) => {
-      if (path.basename(filePath).toLowerCase() !== "meta.json") return;
-      const itemId = path.basename(path.dirname(filePath));
-      if (this.isWatcherSuppressed(itemId)) return;
-
+  private async readJsonWithRetry(filePath: string, retries = 2): Promise<unknown | null> {
+    for (let attempt = 0; attempt <= retries; attempt++) {
       try {
         const raw = await fsp.readFile(filePath, "utf-8");
-        const parsed = DesignReferenceEntrySchema.safeParse(JSON.parse(raw));
-        if (!parsed.success) return;
-        const entry = parsed.data;
-        entry.updatedAt = new Date().toISOString();
-
-        let tokens: PageDesignTokens | null = null;
-        if (entry.designTokensPath && fs.existsSync(entry.designTokensPath)) {
-          const tRaw = await fsp.readFile(entry.designTokensPath, "utf-8").catch(() => "");
-          const tParsed = PageDesignTokensSchema.safeParse(tRaw ? JSON.parse(tRaw) : null);
-          if (tParsed.success) tokens = tParsed.data;
-        }
-
-        const notesMd = buildNotesMarkdown(entry, tokens);
-        await fsp.writeFile(entry.notesFile, notesMd, "utf-8").catch(() => {});
-        await this.rebuildIndex();
-        onUpdated();
+        if (raw.trim()) return JSON.parse(raw);
       } catch {
-        // ignore transient partial JSON edits
+        // retry on transient partial write
+      }
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
+    return null;
+  }
+
+  private async refreshItemFromDisk(
+    itemId: string,
+    opts?: { forceBumpUpdatedAt?: boolean }
+  ): Promise<DesignReferenceEntry | null> {
+    const itemDir = path.join(this.itemsDir, path.basename(itemId));
+    const metaPath = path.join(itemDir, "meta.json");
+    if (!fs.existsSync(metaPath)) return null;
+
+    const rawObj = await this.readJsonWithRetry(metaPath);
+    if (!rawObj) return null;
+
+    const parsed = parseReferenceEntryResilient(rawObj, itemDir);
+    if (!parsed) return null;
+
+    const entry = parsed.entry;
+    const prevUpdatedAt = entry.updatedAt;
+    const prevTs = Date.parse(prevUpdatedAt);
+    const shouldBump =
+      opts?.forceBumpUpdatedAt === true ||
+      !Number.isFinite(prevTs) ||
+      Date.now() - prevTs > 1500;
+
+    if (shouldBump) {
+      entry.updatedAt = new Date().toISOString();
+    }
+
+    if (parsed.normalized || entry.updatedAt !== prevUpdatedAt) {
+      this.suppressWatcherFor(itemId, 1200);
+      await fsp
+        .writeFile(metaPath, JSON.stringify(entry, null, 2) + "\n", "utf-8")
+        .catch(() => {});
+    }
+
+    const tokens = await this.readTokensForEntry(entry);
+    const notesMd = buildNotesMarkdown(entry, tokens);
+    await fsp.writeFile(entry.notesFile, notesMd, "utf-8").catch(() => {});
+    return entry;
+  }
+
+  /**
+   * Watches ~/.riquex-canvas/references/ so native edit_file curation, asset updates,
+   * config edits, or external deletions immediately regenerate notes.md + index.json
+   * and push realtime updates to the Canvas UI.
+   */
+  startWatcher(onUpdated: (change: ReferenceWatchChange) => void): void {
+    if (this.watcher) return;
+    fs.mkdirSync(this.itemsDir, { recursive: true });
+
+    const stagingResolved = path.resolve(this.stagingDir);
+    const indexResolved = path.resolve(this.indexFile);
+    const configResolved = path.resolve(this.configFile);
+    const itemsResolved = path.resolve(this.itemsDir);
+
+    this.watcher = chokidar.watch(this.rootDir, {
+      ignoreInitial: true,
+      depth: 3,
+      awaitWriteFinish: { stabilityThreshold: 80, pollInterval: 30 },
+      ignored: (filePath: string) => {
+        const resolved = path.resolve(filePath);
+        if (resolved === stagingResolved || resolved.startsWith(stagingResolved + path.sep)) {
+          return true;
+        }
+        if (resolved === indexResolved) return true;
+        if (path.basename(resolved).toLowerCase() === "notes.md") return true;
+        return false;
+      }
+    });
+
+    const scheduleItemFlush = (itemId: string, changeKind: string) => {
+      const kinds = this.pendingItemChanges.get(itemId) ?? new Set<string>();
+      kinds.add(changeKind);
+      this.pendingItemChanges.set(itemId, kinds);
+
+      const existing = this.pendingItemTimers.get(itemId);
+      if (existing) clearTimeout(existing);
+
+      this.pendingItemTimers.set(
+        itemId,
+        setTimeout(async () => {
+          this.pendingItemTimers.delete(itemId);
+          const pending = this.pendingItemChanges.get(itemId);
+          this.pendingItemChanges.delete(itemId);
+          if (!pending || pending.size === 0) return;
+
+          const itemDir = path.join(this.itemsDir, path.basename(itemId));
+          const metaExists = fs.existsSync(path.join(itemDir, "meta.json"));
+
+          if (!metaExists) {
+            await this.rebuildIndex();
+            onUpdated({ updatedIds: [], deletedIds: [itemId] });
+            return;
+          }
+
+          const refreshed = await this.refreshItemFromDisk(itemId, {
+            forceBumpUpdatedAt: true
+          });
+          if (!refreshed) return;
+          await this.rebuildIndex();
+          onUpdated({ updatedIds: [itemId], deletedIds: [] });
+        }, 60)
+      );
+    };
+
+    const handlePathEvent = (eventName: string, filePath: string) => {
+      const resolved = path.resolve(filePath);
+      if (resolved === configResolved) {
+        if (Date.now() < this.suppressedConfigUntil) return;
+        onUpdated({ updatedIds: [], deletedIds: [], configChanged: true });
+        return;
+      }
+
+      const relToItems = path.relative(itemsResolved, resolved);
+      if (!relToItems || relToItems.startsWith("..")) return;
+      const segments = relToItems.split(path.sep);
+      const itemId = segments[0];
+      if (!itemId) return;
+
+      if (this.isWatcherSuppressed(itemId)) return;
+
+      if (eventName === "unlinkDir" && segments.length === 1) {
+        scheduleItemFlush(itemId, "delete");
+        return;
+      }
+
+      const fileName = (segments[segments.length - 1] || "").toLowerCase();
+      if (eventName === "unlink" && fileName === "meta.json") {
+        scheduleItemFlush(itemId, "delete");
+        return;
+      }
+
+      if (
+        fileName === "meta.json" ||
+        fileName === "design-tokens.json" ||
+        fileName === "skeleton.html" ||
+        /\.(png|jpe?g|webp|gif)$/i.test(fileName)
+      ) {
+        scheduleItemFlush(itemId, fileName);
       }
     };
 
-    this.watcher.on("change", (p) => void handleMetaChange(p));
-    this.watcher.on("add", (p) => void handleMetaChange(p));
+    this.watcher.on("change", (p) => handlePathEvent("change", p));
+    this.watcher.on("add", (p) => handlePathEvent("add", p));
+    this.watcher.on("unlink", (p) => handlePathEvent("unlink", p));
+    this.watcher.on("unlinkDir", (p) => handlePathEvent("unlinkDir", p));
+  }
+
+  async stopWatcher(): Promise<void> {
+    for (const timer of this.pendingItemTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.pendingItemTimers.clear();
+    this.pendingItemChanges.clear();
+    if (this.watcher) {
+      await this.watcher.close();
+      this.watcher = null;
+    }
+  }
+
+  async syncFromDisk(targetIds?: string[]): Promise<DesignReferenceEntry[]> {
+    await this.ensureDirs();
+    if (targetIds && targetIds.length > 0) {
+      for (const id of targetIds) {
+        await this.refreshItemFromDisk(id, { forceBumpUpdatedAt: false });
+      }
+    }
+    return this.rebuildIndex();
   }
 
   async ensureDirs(): Promise<void> {
@@ -300,6 +700,7 @@ export class ReferenceLibraryRegistry {
           ? patch.useCuratedReferences
           : current.useCuratedReferences
     };
+    this.suppressedConfigUntil = Date.now() + 1000;
     await fsp.writeFile(this.configFile, JSON.stringify(next, null, 2) + "\n", "utf-8");
     return next;
   }
@@ -312,9 +713,9 @@ export class ReferenceLibraryRegistry {
         const parsed = JSON.parse(raw) as Partial<ReferenceIndexFile>;
         if (Array.isArray(parsed?.entries)) {
           return parsed.entries
-            .map((e) => DesignReferenceEntrySchema.safeParse(e))
-            .filter((r) => r.success)
-            .map((r) => r.data);
+            .map((e) => parseReferenceEntryResilient(e))
+            .filter((r): r is NonNullable<typeof r> => Boolean(r))
+            .map((r) => r.entry);
         }
       }
     } catch {
@@ -339,12 +740,21 @@ export class ReferenceLibraryRegistry {
     const dirs = await fsp.readdir(this.itemsDir, { withFileTypes: true });
     for (const d of dirs) {
       if (!d.isDirectory()) continue;
-      const metaPath = path.join(this.itemsDir, d.name, "meta.json");
+      const itemDir = path.join(this.itemsDir, d.name);
+      const metaPath = path.join(itemDir, "meta.json");
       try {
         if (!fs.existsSync(metaPath)) continue;
         const raw = await fsp.readFile(metaPath, "utf-8");
-        const parsed = DesignReferenceEntrySchema.safeParse(JSON.parse(raw));
-        if (parsed.success) entries.push(parsed.data);
+        const parsed = parseReferenceEntryResilient(JSON.parse(raw), itemDir);
+        if (parsed) {
+          entries.push(parsed.entry);
+          if (parsed.normalized) {
+            this.suppressWatcherFor(parsed.entry.id, 1000);
+            await fsp
+              .writeFile(metaPath, JSON.stringify(parsed.entry, null, 2) + "\n", "utf-8")
+              .catch(() => {});
+          }
+        }
       } catch {
         // skip corrupted entry
       }
@@ -955,33 +1365,35 @@ export class ReferenceLibraryRegistry {
     const exists = entries.some((e) => e.id === id);
     if (!exists) return false;
 
+    this.suppressWatcherFor(id, 1200);
     const itemDir = path.join(this.itemsDir, path.basename(id));
     await fsp.rm(itemDir, { recursive: true, force: true }).catch(() => {});
     await this.writeIndex(entries.filter((e) => e.id !== id));
     return true;
   }
 
-  async markUsed(ids: string[]): Promise<void> {
-    if (ids.length === 0) return;
+  async markUsed(ids: string[]): Promise<string[]> {
+    if (ids.length === 0) return [];
     const idSet = new Set(ids);
     const entries = await this.readIndex();
     const now = new Date().toISOString();
-    let changed = false;
+    const updatedIds: string[] = [];
 
     for (const entry of entries) {
       if (!idSet.has(entry.id)) continue;
       entry.usageCount = (entry.usageCount ?? 0) + 1;
       entry.lastUsedAt = now;
       entry.updatedAt = now;
-      changed = true;
+      updatedIds.push(entry.id);
       this.suppressWatcherFor(entry.id);
       const metaPath = path.join(this.itemsDir, path.basename(entry.id), "meta.json");
       await fsp.writeFile(metaPath, JSON.stringify(entry, null, 2) + "\n", "utf-8").catch(() => {});
     }
 
-    if (changed) {
+    if (updatedIds.length > 0) {
       await this.writeIndex(entries);
     }
+    return updatedIds;
   }
 
   private toMatch(

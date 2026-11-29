@@ -1,11 +1,27 @@
 {
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "riquex-canvas-design",
   "displayName": "Riquex Canvas Design",
-  "version": "0.2.0",
-  "description": "Canvas infinito ultra-ligero (HTML + Tailwind + Lucide + Chart.js) en el panel lateral de Antigravity con imágenes de referencia y comentarios vinculados al DOM.",
+  "version": "0.2.0-beta.1",
+  "description": "Canvas infinito ultra-ligero (HTML + Tailwind v4 + Lucide + Chart.js) en el panel lateral de Antigravity con biblioteca de referencias y comentarios vinculados al DOM.",
+  "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Crea una landing page moderna en el canvas",
     "Diseña un dashboard de analíticas oscuro con métricas y gráfica",
     "Aplica los comentarios pendientes del canvas"
+  ],
+  "author": {
+    "name": "Riquex",
+    "url": "https://github.com/riquexkaton"
+  },
+  "homepage": "https://github.com/riquexkaton/Riquex-canvas",
+  "repository": "https://github.com/riquexkaton/Riquex-canvas",
+  "license": "MIT",
+  "keywords": [
+    "canvas",
+    "design",
+    "ui",
+    "tailwind",
+    "prototypes"
   ]
 }

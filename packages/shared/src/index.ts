@@ -121,6 +121,57 @@ export type CreatePrototypeInput = z.infer<typeof CreatePrototypeInputSchema>;
 
 export type CanvasMode = "move" | "interact" | "pick" | "free-pin";
 
+// ── Persisted Canvas User Settings ──
+
+export const CanvasSettingsSchema = z.object({
+  accentHue: z.number().min(0).max(360).default(290),
+  accentIntensity: z.number().min(0).max(100).default(72),
+  autoRun: z.boolean().default(true),
+  showPins: z.boolean().default(true)
+});
+export type CanvasSettings = z.infer<typeof CanvasSettingsSchema>;
+export const DEFAULT_CANVAS_SETTINGS: CanvasSettings = CanvasSettingsSchema.parse({});
+
+// ── Manual Full-Page Visual Review ──
+
+export const VisualReviewModeSchema = z.enum(["fix", "report"]);
+export type VisualReviewMode = z.infer<typeof VisualReviewModeSchema>;
+
+export interface VisualReviewFinding {
+  severity: "error" | "warn";
+  category:
+    | "overflow"
+    | "clipping"
+    | "overlap"
+    | "broken-media"
+    | "hidden-section"
+    | "contrast"
+    | "ultrawide"
+    | "console"
+    | "network";
+  viewport?: string;
+  selector?: string;
+  message: string;
+}
+
+export interface VisualReviewReport {
+  url: string;
+  viewportWidth: number;
+  viewportHeight: number;
+  scrollWidth: number;
+  scrollHeight: number;
+  durationMs: number;
+  testedViewports: string[];
+  screenshots: Array<{
+    label: string;
+    viewport?: string;
+    path: string;
+    yStart: number;
+    yEnd: number;
+  }>;
+  findings: VisualReviewFinding[];
+}
+
 // ── On-Demand Impeccable Help & Commands (Optional, Outside Core) ──
 
 export const ImpeccableCommandSchema = z.enum([
@@ -345,7 +396,7 @@ export type ReferenceCuratedBy = z.infer<typeof ReferenceCuratedBySchema>;
 export const ReferenceSourceTypeSchema = z.enum(["url", "upload", "canvas-frame"]);
 export type ReferenceSourceType = z.infer<typeof ReferenceSourceTypeSchema>;
 
-export const ReferenceCategorySchema = z.enum([
+export const REFERENCE_CATEGORIES = [
   "hero",
   "navbar",
   "feature-band",
@@ -361,7 +412,9 @@ export const ReferenceCategorySchema = z.enum([
   "interactive-widget",
   "full-page",
   "other"
-]);
+] as const;
+
+export const ReferenceCategorySchema = z.enum(REFERENCE_CATEGORIES);
 export type ReferenceCategory = z.infer<typeof ReferenceCategorySchema>;
 
 export const ReferenceRegisterSchema = z.enum(["brand", "product"]);
@@ -662,9 +715,17 @@ export type WsEvent =
       type: "state:sync";
       prototypes: PrototypeMeta[];
       comments: CanvasComment[];
+      settings?: CanvasSettings;
+      references?: DesignReferenceEntry[];
+      useCuratedReferences?: boolean;
+      curatingReferenceIds?: string[];
       serverConversationId: string | null;
       agentapiAvailable: boolean;
       workspaceDir: string;
+    }
+  | {
+      type: "settings:updated";
+      settings: CanvasSettings;
     }
   | {
       type: "prototype:updated";
@@ -693,12 +754,21 @@ export type WsEvent =
       commentId: string;
     }
   | {
+      type: "comments:sync";
+      comments: CanvasComment[];
+    }
+  | {
       type: "canvas:focus";
       prototypeId: string;
     }
   | {
       type: "references:updated";
       timestamp: number;
+      references?: DesignReferenceEntry[];
+      useCuratedReferences?: boolean;
+      curatingReferenceIds?: string[];
+      updatedIds?: string[];
+      deletedIds?: string[];
     }
   | {
       type: "ui:reload";

@@ -166,7 +166,7 @@ export function ReferencesDrawer() {
   const [toneFilter, setToneFilter] = useState<"all" | ReferenceTone>("all");
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
-  const [selectedRef, setSelectedRef] = useState<DesignReferenceEntry | null>(null);
+  const [selectedRefId, setSelectedRefId] = useState<string | null>(null);
   const [activePreviewUrl, setActivePreviewUrl] = useState<string | null>(null);
   const [subView, setSubView] = useState<SubViewMode>("gallery");
 
@@ -214,11 +214,15 @@ export function ReferencesDrawer() {
   const {
     referencesOpen,
     references,
+    curatingReferenceIds,
+    recentlyUpdatedReferenceIds,
     pinnedReferenceIds,
     useCuratedReferences,
     activeConversationId,
     setReferencesOpen,
     setReferences,
+    setCuratingReferenceIds,
+    applyReferencesUpdate,
     togglePinnedReference,
     setReferenceMode,
     setUseCuratedReferences,
@@ -227,16 +231,26 @@ export function ReferencesDrawer() {
     useShallow((s) => ({
       referencesOpen: s.referencesOpen,
       references: s.references,
+      curatingReferenceIds: s.curatingReferenceIds,
+      recentlyUpdatedReferenceIds: s.recentlyUpdatedReferenceIds,
       pinnedReferenceIds: s.pinnedReferenceIds,
       useCuratedReferences: s.useCuratedReferences,
       activeConversationId: s.activeConversationId,
       setReferencesOpen: s.setReferencesOpen,
       setReferences: s.setReferences,
+      setCuratingReferenceIds: s.setCuratingReferenceIds,
+      applyReferencesUpdate: s.applyReferencesUpdate,
       togglePinnedReference: s.togglePinnedReference,
       setReferenceMode: s.setReferenceMode,
       setUseCuratedReferences: s.setUseCuratedReferences,
       showToast: s.showToast
     }))
+  );
+
+  // Live-derived selected reference from Zustand store so SSE/watcher updates appear instantly
+  const selectedRef = useMemo(
+    () => (selectedRefId ? references.find((r) => r.id === selectedRefId) ?? null : null),
+    [references, selectedRefId]
   );
 
   const loadReferences = async () => {
@@ -246,13 +260,16 @@ export function ReferencesDrawer() {
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data?.references)) {
-          setReferences(data.references);
-          if (typeof data.useCuratedReferences === "boolean") {
-            setUseCuratedReferences(data.useCuratedReferences);
-          }
-          setSelectedRef((prev) =>
-            prev ? data.references.find((r: DesignReferenceEntry) => r.id === prev.id) ?? null : null
-          );
+          applyReferencesUpdate({
+            references: data.references,
+            useCuratedReferences:
+              typeof data.useCuratedReferences === "boolean"
+                ? data.useCuratedReferences
+                : undefined,
+            curatingReferenceIds: Array.isArray(data.curatingReferenceIds)
+              ? data.curatingReferenceIds
+              : undefined
+          });
         }
       }
     } catch {
@@ -267,28 +284,40 @@ export function ReferencesDrawer() {
       void loadReferences();
     } else {
       setSubView("gallery");
-      setSelectedRef(null);
+      setSelectedRefId(null);
       setEditing(false);
       setActivePreviewUrl(null);
     }
   }, [referencesOpen]);
 
-  // Reset detail preview & edit mode when switching selectedRef
+  // Clear stale selection if the open reference was removed externally
+  useEffect(() => {
+    if (selectedRefId && !selectedRef && !loading) {
+      setSelectedRefId(null);
+      setEditing(false);
+      setActivePreviewUrl(null);
+    }
+  }, [selectedRefId, selectedRef, loading]);
+
+  // Reset detail preview & edit mode when switching selectedRefId
   useEffect(() => {
     setActivePreviewUrl(null);
     setEditing(false);
-    if (selectedRef) {
-      setEditTitle(selectedRef.title);
-      setEditCategory(selectedRef.category);
-      setEditTone(selectedRef.tone);
-      setEditRegister(selectedRef.register);
-      setEditDensity(selectedRef.density);
-      setEditIndustries(selectedRef.industries.join(", "));
-      setEditTags(selectedRef.tags.join(", "));
-      setEditAnatomy(selectedRef.layoutAnatomy);
-      setEditNotes(selectedRef.userNotes);
-    }
-  }, [selectedRef?.id]);
+  }, [selectedRefId]);
+
+  // Keep inline edit fields hydrated with live updates whenever not actively editing
+  useEffect(() => {
+    if (!selectedRef || editing) return;
+    setEditTitle(selectedRef.title);
+    setEditCategory(selectedRef.category);
+    setEditTone(selectedRef.tone);
+    setEditRegister(selectedRef.register);
+    setEditDensity(selectedRef.density);
+    setEditIndustries(selectedRef.industries.join(", "));
+    setEditTags(selectedRef.tags.join(", "));
+    setEditAnatomy(selectedRef.layoutAnatomy);
+    setEditNotes(selectedRef.userNotes);
+  }, [selectedRef, editing]);
 
   // Paste image listener when in Upload subview
   useEffect(() => {
@@ -365,7 +394,7 @@ export function ReferencesDrawer() {
         });
         if (res.ok) {
           setReferences(references.filter((r) => r.id !== ref.id));
-          if (selectedRef?.id === ref.id) setSelectedRef(null);
+          if (selectedRefId === ref.id) setSelectedRefId(null);
           showToast("Referencia eliminada de la biblioteca", "info");
         }
       }
@@ -375,6 +404,8 @@ export function ReferencesDrawer() {
   const triggerAiCurate = async (referenceIds: string[]) => {
     if (referenceIds.length === 0) return;
     setCuratingId(referenceIds[0]);
+    const prevCurating = useCanvasStore.getState().curatingReferenceIds;
+    setCuratingReferenceIds(Array.from(new Set([...prevCurating, ...referenceIds])));
     try {
       const res = await apiFetch("api/references/curate", {
         method: "POST",
@@ -385,15 +416,26 @@ export function ReferencesDrawer() {
         })
       });
       const data = await res.json().catch(() => ({}));
+      if (Array.isArray(data?.curatingReferenceIds)) {
+        setCuratingReferenceIds(data.curatingReferenceIds);
+      }
       if (res.ok && data?.dispatched) {
         showToast(
-          "Enviado a Antigravity para curación visual (se actualizará automáticamente)",
+          "Curando con IA… los cambios aparecerán aquí en tiempo real",
           "success"
         );
       } else {
+        const failedSet = new Set(referenceIds);
+        setCuratingReferenceIds(
+          useCanvasStore.getState().curatingReferenceIds.filter((id) => !failedSet.has(id))
+        );
         showToast(data?.reason || "No se pudo enviar a curación con IA.", "warn");
       }
     } catch {
+      const failedSet = new Set(referenceIds);
+      setCuratingReferenceIds(
+        useCanvasStore.getState().curatingReferenceIds.filter((id) => !failedSet.has(id))
+      );
       showToast("Error de red al solicitar curación con IA.", "error");
     } finally {
       setCuratingId(null);
@@ -636,9 +678,12 @@ export function ReferencesDrawer() {
       });
       const data = await res.json();
       if (res.ok && data?.ok && data.reference) {
-        setSelectedRef(data.reference);
+        const updatedRef = data.reference as DesignReferenceEntry;
+        applyReferencesUpdate({
+          references: references.map((r) => (r.id === updatedRef.id ? updatedRef : r)),
+          updatedIds: [updatedRef.id]
+        });
         setEditing(false);
-        void loadReferences();
         showToast("Ficha actualizada correctamente", "success");
       } else {
         showToast(data?.error || "No se pudo actualizar la ficha.", "error");
@@ -664,6 +709,13 @@ export function ReferencesDrawer() {
       "success"
     );
   };
+
+  const isCuratingSelected = Boolean(
+    selectedRef && (curatingId === selectedRef.id || curatingReferenceIds.includes(selectedRef.id))
+  );
+  const isRecentlyUpdatedSelected = Boolean(
+    selectedRef && recentlyUpdatedReferenceIds[selectedRef.id]
+  );
 
   const swatches = selectedRef
     ? [
@@ -707,7 +759,7 @@ export function ReferencesDrawer() {
                   type="button"
                   onClick={() => {
                     if (selectedRef) {
-                      setSelectedRef(null);
+                      setSelectedRefId(null);
                       setEditing(false);
                     } else {
                       setSubView("gallery");
@@ -827,7 +879,9 @@ export function ReferencesDrawer() {
                   <img
                     src={
                       activePreviewUrl ||
-                      apiUrl(`api/references/${encodeURIComponent(selectedRef.id)}/image`)
+                      apiUrl(
+                        `api/references/${encodeURIComponent(selectedRef.id)}/image?v=${encodeURIComponent(selectedRef.updatedAt)}`
+                      )
                     }
                     alt={selectedRef.title}
                     className="max-h-[430px] w-full bg-[var(--cs-canvas)] object-contain"
@@ -934,31 +988,49 @@ export function ReferencesDrawer() {
               {/* Right Sidebar: View OR Inline Edit */}
               <div className="flex w-full shrink-0 flex-col gap-3 md:w-[330px]">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-[10px]">
-                    <span className="rounded-full bg-[var(--cs-surface)] px-2.5 py-0.5 font-mono text-[var(--cs-ink-2)]">
-                      {selectedRef.curatedBy === "ai"
-                        ? "Curada por IA"
-                        : selectedRef.curatedBy === "user"
-                          ? "Manual"
-                          : "Auto"}
-                    </span>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                    {isCuratingSelected ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--cs-secondary-container)] px-2.5 py-0.5 font-mono font-semibold text-[var(--cs-on-secondary)]">
+                        <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                        <span>Curando IA…</span>
+                      </span>
+                    ) : (
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 font-mono ${
+                          selectedRef.curatedBy === "ai"
+                            ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
+                            : "bg-[var(--cs-surface)] text-[var(--cs-ink-2)]"
+                        }`}
+                      >
+                        {selectedRef.curatedBy === "ai"
+                          ? "Curada por IA"
+                          : selectedRef.curatedBy === "user"
+                            ? "Manual"
+                            : "Auto"}
+                      </span>
+                    )}
                     <span className="rounded-full bg-[var(--cs-surface)] px-2.5 py-0.5 font-mono text-[var(--cs-ink-3)]">
                       usos: {selectedRef.usageCount}
                     </span>
+                    {isRecentlyUpdatedSelected && !isCuratingSelected && (
+                      <span className="rounded-full bg-[var(--cs-primary)]/18 px-2 py-0.5 font-mono font-medium text-[var(--cs-primary)]">
+                        Actualizado
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      disabled={curatingId === selectedRef.id}
+                      disabled={isCuratingSelected}
                       onClick={() => void triggerAiCurate([selectedRef.id])}
-                      className="flex h-7 items-center gap-1 rounded-full bg-[var(--cs-surface)] px-2.5 text-[10.5px] font-medium text-[var(--cs-primary)] transition hover:bg-[var(--cs-surface-high)]"
+                      className="flex h-7 items-center gap-1 rounded-full bg-[var(--cs-surface)] px-2.5 text-[10.5px] font-medium text-[var(--cs-primary)] transition hover:bg-[var(--cs-surface-high)] disabled:cursor-wait disabled:opacity-75"
                     >
-                      {curatingId === selectedRef.id ? (
+                      {isCuratingSelected ? (
                         <Loader2 className="h-3 w-3 animate-spin" />
                       ) : (
                         <Wand2 className="h-3 w-3" />
                       )}
-                      <span>Curar IA</span>
+                      <span>{isCuratingSelected ? "Curando…" : "Curar IA"}</span>
                     </button>
                     <button
                       type="button"
@@ -974,6 +1046,15 @@ export function ReferencesDrawer() {
                     </button>
                   </div>
                 </div>
+
+                {isCuratingSelected && !editing && (
+                  <div className="os-squircle flex items-center gap-2 rounded-[16px] bg-[var(--cs-secondary-container)]/55 px-3.5 py-2.5 text-[11px] leading-snug text-[var(--cs-on-secondary)]">
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--cs-primary)]" />
+                    <span>
+                      Antigravity está analizando la captura… esta ficha se actualizará en vivo al terminar.
+                    </span>
+                  </div>
+                )}
 
                 {editing ? (
                   <div className="os-squircle flex flex-col gap-2.5 rounded-[20px] bg-[var(--cs-surface)] p-4 text-[11.5px]">
@@ -1056,7 +1137,11 @@ export function ReferencesDrawer() {
                   </div>
                 ) : (
                   <>
-                    <div className="os-squircle flex flex-col gap-2 rounded-[20px] bg-[var(--cs-surface)] p-4">
+                    <div
+                      className={`os-squircle flex flex-col gap-2 rounded-[20px] bg-[var(--cs-surface)] p-4 transition-shadow ${
+                        isRecentlyUpdatedSelected ? "ring-1 ring-[var(--cs-primary)]/55" : ""
+                      }`}
+                    >
                       <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--cs-ink-3)]">
                         Anatomía estructural
                       </span>
@@ -1086,7 +1171,11 @@ export function ReferencesDrawer() {
                     </div>
 
                     {selectedRef.whyItWorks.length > 0 && (
-                      <div className="os-squircle flex flex-col gap-2 rounded-[20px] bg-[var(--cs-surface)] p-4">
+                      <div
+                        className={`os-squircle flex flex-col gap-2 rounded-[20px] bg-[var(--cs-surface)] p-4 transition-shadow ${
+                          isRecentlyUpdatedSelected ? "ring-1 ring-[var(--cs-primary)]/55" : ""
+                        }`}
+                      >
                         <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--cs-ink-3)]">
                           Por qué funciona
                         </span>
@@ -1095,6 +1184,22 @@ export function ReferencesDrawer() {
                             <li key={i} className="flex gap-2">
                               <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--cs-primary)]" />
                               <span>{w}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {selectedRef.avoidCopying.length > 0 && (
+                      <div className="os-squircle flex flex-col gap-2 rounded-[20px] bg-[var(--cs-surface)] p-4">
+                        <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--cs-ink-3)]">
+                          Qué no copiar
+                        </span>
+                        <ul className="flex flex-col gap-1.5 text-[11.5px] leading-snug text-[var(--cs-ink-2)]">
+                          {selectedRef.avoidCopying.map((item, i) => (
+                            <li key={i} className="flex gap-2">
+                              <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--cs-coral)]/75" />
+                              <span>{item}</span>
                             </li>
                           ))}
                         </ul>
@@ -1730,18 +1835,26 @@ export function ReferencesDrawer() {
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       {filteredReferences.map((ref) => {
                         const isPinned = pinnedReferenceIds.includes(ref.id);
+                        const isCuratingCard = curatingReferenceIds.includes(ref.id);
+                        const isJustUpdated = Boolean(recentlyUpdatedReferenceIds[ref.id]);
                         return (
                           <div
                             key={ref.id}
-                            className="os-squircle group flex flex-col overflow-hidden rounded-[20px] bg-[var(--cs-surface)] transition-colors hover:bg-[var(--cs-surface-high)]"
+                            className={`os-squircle group flex flex-col overflow-hidden rounded-[20px] bg-[var(--cs-surface)] transition hover:bg-[var(--cs-surface-high)] ${
+                              isCuratingCard || isJustUpdated
+                                ? "ring-1 ring-[var(--cs-primary)]/55"
+                                : ""
+                            }`}
                           >
                             <button
                               type="button"
-                              onClick={() => setSelectedRef(ref)}
+                              onClick={() => setSelectedRefId(ref.id)}
                               className="relative aspect-[16/10] w-full overflow-hidden bg-[var(--cs-canvas)] text-left"
                             >
                               <img
-                                src={apiUrl(`api/references/${encodeURIComponent(ref.id)}/image`)}
+                                src={apiUrl(
+                                  `api/references/${encodeURIComponent(ref.id)}/image?v=${encodeURIComponent(ref.updatedAt)}`
+                                )}
                                 alt={ref.title}
                                 loading="lazy"
                                 className="h-full w-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.02]"
@@ -1758,13 +1871,23 @@ export function ReferencesDrawer() {
                                     {ref.sectionImagePaths.length} bandas
                                   </span>
                                 )}
+                                {isCuratingCard ? (
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-[var(--cs-primary)] px-2 py-0.5 font-mono text-[9px] font-semibold text-[var(--cs-on-primary)]">
+                                    <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                    <span>Curando IA…</span>
+                                  </span>
+                                ) : ref.curatedBy === "ai" ? (
+                                  <span className="rounded-full bg-[var(--cs-secondary-container)]/95 px-2 py-0.5 font-mono text-[9px] font-semibold text-[var(--cs-on-secondary)]">
+                                    IA
+                                  </span>
+                                ) : null}
                               </div>
                             </button>
 
                             <div className="flex flex-1 flex-col gap-2 p-3.5">
                               <button
                                 type="button"
-                                onClick={() => setSelectedRef(ref)}
+                                onClick={() => setSelectedRefId(ref.id)}
                                 className="text-left"
                               >
                                 <h3 className="line-clamp-1 text-[12.5px] font-semibold text-[var(--cs-ink)]">
@@ -1808,7 +1931,7 @@ export function ReferencesDrawer() {
                                 <div className="flex items-center gap-1">
                                   <button
                                     type="button"
-                                    onClick={() => setSelectedRef(ref)}
+                                    onClick={() => setSelectedRefId(ref.id)}
                                     className="rounded-full px-2.5 py-1 text-[10.5px] font-medium text-[var(--cs-ink-2)] transition-colors hover:bg-[var(--cs-surface-highest)] hover:text-[var(--cs-ink)]"
                                   >
                                     Ver ficha

@@ -3,12 +3,14 @@ import { temporal } from "zundo";
 import type {
   CanvasComment,
   CanvasMode,
+  CanvasSettings,
   CommentAnchorType,
   DesignReferenceEntry,
   DomSnapshot,
   PrototypeMeta,
   ReferenceMode
 } from "@riquex/shared";
+import { apiFetch } from "../lib/api";
 import { applyAccentToRoot } from "../lib/color";
 
 export type TopDrawerTab = "comments";
@@ -83,18 +85,58 @@ function readInitialConversationId(): string | null {
 }
 
 function readInitialHue(): number {
-  const saved = Number(localStorage.getItem("rq_accent_hue"));
-  if (Number.isFinite(saved) && saved >= 0 && saved <= 360) return saved;
+  const saved = localStorage.getItem("rq_accent_hue");
+  if (saved !== null && saved.trim() !== "") {
+    const num = Number(saved);
+    if (Number.isFinite(num) && num >= 0 && num <= 360) return num;
+  }
   return 290;
 }
 
 function readInitialIntensity(): number {
   const saved = localStorage.getItem("rq_accent_intensity");
-  if (saved !== null) {
+  if (saved !== null && saved.trim() !== "") {
     const num = Number(saved);
     if (Number.isFinite(num) && num >= 0 && num <= 100) return num;
   }
   return 72;
+}
+
+function readInitialBool(key: string, fallback: boolean): boolean {
+  const saved = localStorage.getItem(key);
+  if (saved === "true") return true;
+  if (saved === "false") return false;
+  return fallback;
+}
+
+let pendingSettingsPatch: Partial<CanvasSettings> = {};
+let settingsSaveTimer: number | null = null;
+let lastLocalSettingsWriteAt = 0;
+
+function persistSettingsToServer(patch: Partial<CanvasSettings>, debounceMs = 0) {
+  lastLocalSettingsWriteAt = Date.now();
+  pendingSettingsPatch = { ...pendingSettingsPatch, ...patch };
+  const flush = () => {
+    const payload = pendingSettingsPatch;
+    pendingSettingsPatch = {};
+    settingsSaveTimer = null;
+    if (Object.keys(payload).length === 0) return;
+    void apiFetch("api/settings", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    }).catch(() => {});
+  };
+
+  if (settingsSaveTimer !== null) {
+    window.clearTimeout(settingsSaveTimer);
+    settingsSaveTimer = null;
+  }
+  if (debounceMs > 0) {
+    settingsSaveTimer = window.setTimeout(flush, debounceMs);
+  } else {
+    flush();
+  }
 }
 
 export interface CanvasState {
@@ -122,6 +164,8 @@ export interface CanvasState {
   settingsCategory: SettingsCategory;
   referencesOpen: boolean;
   references: DesignReferenceEntry[];
+  curatingReferenceIds: string[];
+  recentlyUpdatedReferenceIds: Record<string, number>;
   pinnedReferenceIds: string[];
   referenceMode: ReferenceMode;
   prototypeReferenceMap: Record<string, string>;
@@ -137,10 +181,15 @@ export interface CanvasState {
   setFullState: (payload: {
     prototypes: PrototypeMeta[];
     comments: CanvasComment[];
+    settings?: CanvasSettings;
+    references?: DesignReferenceEntry[];
+    useCuratedReferences?: boolean;
+    curatingReferenceIds?: string[];
     serverConversationId: string | null;
     agentapiAvailable: boolean;
     workspaceDir: string;
   }) => void;
+  applyServerSettings: (settings: CanvasSettings) => void;
   setConnected: (connected: boolean) => void;
   setMode: (mode: CanvasMode) => void;
   setAutoRun: (autoRun: boolean) => void;
@@ -149,6 +198,7 @@ export interface CanvasState {
   removePrototype: (id: string) => void;
   bumpReload: (prototypeId: string) => void;
   setContentHeight: (prototypeId: string, height: number) => void;
+  setComments: (comments: CanvasComment[]) => void;
   upsertComment: (comment: CanvasComment) => void;
   removeComment: (id: string) => void;
   setLivePinPositions: (prototypeId: string, positions: Record<string, LivePinPosition>) => void;
@@ -166,6 +216,13 @@ export interface CanvasState {
   setSettingsCategory: (category: SettingsCategory) => void;
   setReferencesOpen: (open: boolean) => void;
   setReferences: (entries: DesignReferenceEntry[]) => void;
+  setCuratingReferenceIds: (ids: string[]) => void;
+  applyReferencesUpdate: (payload: {
+    references?: DesignReferenceEntry[];
+    useCuratedReferences?: boolean;
+    curatingReferenceIds?: string[];
+    updatedIds?: string[];
+  }) => void;
   togglePinnedReference: (id: string) => void;
   clearPinnedReferences: () => void;
   setReferenceMode: (mode: ReferenceMode) => void;
@@ -185,7 +242,7 @@ export const useCanvasStore = create<CanvasState>()(
       prototypes: [],
       comments: [],
       mode: "move",
-      autoRun: true,
+      autoRun: readInitialBool("rq_auto_run", true),
       activeConversationId: readInitialConversationId(),
       connected: false,
       agentapiAvailable: false,
@@ -206,13 +263,15 @@ export const useCanvasStore = create<CanvasState>()(
       settingsCategory: "appearance",
       referencesOpen: false,
       references: [],
+      curatingReferenceIds: [],
+      recentlyUpdatedReferenceIds: {},
       pinnedReferenceIds: [],
       referenceMode: "faithful",
       prototypeReferenceMap: {},
       useCuratedReferences: localStorage.getItem("rq_use_curated_refs") === "true",
       accentHue: readInitialHue(),
       accentIntensity: readInitialIntensity(),
-      showPins: true,
+      showPins: readInitialBool("rq_show_pins", true),
       zoom: 1,
       focusRequestId: null,
       playingPrototypeId: null,
@@ -221,6 +280,10 @@ export const useCanvasStore = create<CanvasState>()(
       setFullState: ({
         prototypes,
         comments,
+        settings,
+        references,
+        useCuratedReferences,
+        curatingReferenceIds,
         serverConversationId,
         agentapiAvailable,
         workspaceDir
@@ -228,18 +291,71 @@ export const useCanvasStore = create<CanvasState>()(
         set((state) => {
           const hostConv = readHostConversationId();
           const resolvedConv = hostConv ?? serverConversationId ?? state.activeConversationId;
+          const canApplySettings =
+            Boolean(settings) && Date.now() - lastLocalSettingsWriteAt > 1200;
+          if (canApplySettings && settings) {
+            localStorage.setItem("rq_accent_hue", String(settings.accentHue));
+            localStorage.setItem("rq_accent_intensity", String(settings.accentIntensity));
+            localStorage.setItem("rq_auto_run", settings.autoRun ? "true" : "false");
+            localStorage.setItem("rq_show_pins", settings.showPins ? "true" : "false");
+            applyAccentToRoot(settings.accentHue, settings.accentIntensity);
+          }
+          if (typeof useCuratedReferences === "boolean") {
+            localStorage.setItem("rq_use_curated_refs", useCuratedReferences ? "true" : "false");
+          }
+          const validRefIds = Array.isArray(references)
+            ? new Set(references.map((r) => r.id))
+            : null;
           return {
             prototypes,
             comments,
             agentapiAvailable,
             workspaceDir,
-            activeConversationId: resolvedConv
+            activeConversationId: resolvedConv,
+            ...(Array.isArray(references)
+              ? {
+                  references,
+                  pinnedReferenceIds: state.pinnedReferenceIds.filter((id) =>
+                    validRefIds!.has(id)
+                  )
+                }
+              : {}),
+            ...(typeof useCuratedReferences === "boolean" ? { useCuratedReferences } : {}),
+            ...(Array.isArray(curatingReferenceIds) ? { curatingReferenceIds } : {}),
+            ...(canApplySettings && settings
+              ? {
+                  accentHue: settings.accentHue,
+                  accentIntensity: settings.accentIntensity,
+                  autoRun: settings.autoRun,
+                  showPins: settings.showPins
+                }
+              : {})
+          };
+        }),
+
+      applyServerSettings: (settings) =>
+        set((state) => {
+          if (Date.now() - lastLocalSettingsWriteAt <= 1200) return state;
+          localStorage.setItem("rq_accent_hue", String(settings.accentHue));
+          localStorage.setItem("rq_accent_intensity", String(settings.accentIntensity));
+          localStorage.setItem("rq_auto_run", settings.autoRun ? "true" : "false");
+          localStorage.setItem("rq_show_pins", settings.showPins ? "true" : "false");
+          applyAccentToRoot(settings.accentHue, settings.accentIntensity);
+          return {
+            accentHue: settings.accentHue,
+            accentIntensity: settings.accentIntensity,
+            autoRun: settings.autoRun,
+            showPins: settings.showPins
           };
         }),
 
       setConnected: (connected) => set({ connected }),
       setMode: (mode) => set({ mode, draftComment: null, contextMenu: null }),
-      setAutoRun: (autoRun) => set({ autoRun }),
+      setAutoRun: (autoRun) => {
+        localStorage.setItem("rq_auto_run", autoRun ? "true" : "false");
+        persistSettingsToServer({ autoRun }, 0);
+        set({ autoRun });
+      },
 
       setActiveConversationId: (id) => {
         const cleaned = id?.trim() || null;
@@ -294,6 +410,15 @@ export const useCanvasStore = create<CanvasState>()(
             }
           };
         }),
+
+      setComments: (comments) =>
+        set((state) => ({
+          comments,
+          selectedCommentId:
+            state.selectedCommentId && comments.some((c) => c.id === state.selectedCommentId)
+              ? state.selectedCommentId
+              : null
+        })),
 
       upsertComment: (comment) =>
         set((state) => {
@@ -383,6 +508,52 @@ export const useCanvasStore = create<CanvasState>()(
             pinnedReferenceIds: s.pinnedReferenceIds.filter((id) => valid.has(id))
           };
         }),
+      setCuratingReferenceIds: (curatingReferenceIds) => set({ curatingReferenceIds }),
+      applyReferencesUpdate: ({
+        references,
+        useCuratedReferences,
+        curatingReferenceIds,
+        updatedIds
+      }) => {
+        const now = Date.now();
+        set((s) => {
+          const nextRefs = Array.isArray(references) ? references : s.references;
+          const valid = new Set(nextRefs.map((r) => r.id));
+          if (typeof useCuratedReferences === "boolean") {
+            localStorage.setItem("rq_use_curated_refs", useCuratedReferences ? "true" : "false");
+          }
+          const nextRecent = { ...s.recentlyUpdatedReferenceIds };
+          if (Array.isArray(updatedIds)) {
+            for (const id of updatedIds) {
+              nextRecent[id] = now;
+            }
+          }
+          return {
+            references: nextRefs,
+            pinnedReferenceIds: s.pinnedReferenceIds.filter((id) => valid.has(id)),
+            ...(typeof useCuratedReferences === "boolean" ? { useCuratedReferences } : {}),
+            ...(Array.isArray(curatingReferenceIds) ? { curatingReferenceIds } : {}),
+            ...(Array.isArray(updatedIds) && updatedIds.length > 0
+              ? { recentlyUpdatedReferenceIds: nextRecent }
+              : {})
+          };
+        });
+        if (Array.isArray(updatedIds) && updatedIds.length > 0) {
+          window.setTimeout(() => {
+            set((s) => {
+              const cleaned = { ...s.recentlyUpdatedReferenceIds };
+              let changed = false;
+              for (const id of updatedIds) {
+                if (cleaned[id] === now) {
+                  delete cleaned[id];
+                  changed = true;
+                }
+              }
+              return changed ? { recentlyUpdatedReferenceIds: cleaned } : s;
+            });
+          }, 2600);
+        }
+      },
       togglePinnedReference: (id) =>
         set((s) => {
           const exists = s.pinnedReferenceIds.includes(id);
@@ -411,9 +582,14 @@ export const useCanvasStore = create<CanvasState>()(
           localStorage.setItem("rq_accent_hue", String(nextHue));
           localStorage.setItem("rq_accent_intensity", String(nextIntensity));
           applyAccentToRoot(nextHue, nextIntensity);
+          persistSettingsToServer({ accentHue: nextHue, accentIntensity: nextIntensity }, 180);
           return { accentHue: nextHue, accentIntensity: nextIntensity };
         }),
-      setShowPins: (showPins) => set({ showPins }),
+      setShowPins: (showPins) => {
+        localStorage.setItem("rq_show_pins", showPins ? "true" : "false");
+        persistSettingsToServer({ showPins }, 0);
+        set({ showPins });
+      },
       setZoom: (zoom) => set({ zoom }),
       requestFocusPrototype: (focusRequestId) => set({ focusRequestId }),
       setPlayingPrototypeId: (playingPrototypeId) =>

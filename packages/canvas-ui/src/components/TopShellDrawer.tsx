@@ -51,6 +51,7 @@ export function TopShellDrawer() {
   const [expandedHeight, setExpandedHeight] = useState(220);
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   const [dispatchingBatch, setDispatchingBatch] = useState(false);
+  const [cleaning, setCleaning] = useState(false);
 
   useEffect(() => {
     const onResize = () => setViewportWidth(window.innerWidth);
@@ -64,6 +65,7 @@ export function TopShellDrawer() {
     autoRun,
     prototypes,
     comments,
+    curatingReferenceIds,
     activeConversationId,
     toast,
     setTopDrawerTab,
@@ -80,6 +82,7 @@ export function TopShellDrawer() {
       autoRun: s.autoRun,
       prototypes: s.prototypes,
       comments: s.comments,
+      curatingReferenceIds: s.curatingReferenceIds,
       activeConversationId: s.activeConversationId,
       toast: s.toast,
       setTopDrawerTab: s.setTopDrawerTab,
@@ -93,13 +96,10 @@ export function TopShellDrawer() {
   );
 
   const isOpen = topDrawerTab !== null;
-  const scopedProtoIds = activeConversationId
-    ? new Set(
-        prototypes
-          .filter((p) => p.linkedConversationId === activeConversationId)
-          .map((p) => p.id)
-      )
-    : new Set<string>();
+  const scopedProtos = activeConversationId
+    ? prototypes.filter((p) => p.linkedConversationId === activeConversationId)
+    : [];
+  const scopedProtoIds = new Set(scopedProtos.map((p) => p.id));
   const visibleComments = activeConversationId
     ? comments.filter(
         (c) =>
@@ -112,26 +112,43 @@ export function TopShellDrawer() {
     (c) => c.status === "in_progress" || c.status === "queued"
   ).length;
   const openCommentsCount = visibleComments.filter((c) => c.status !== "resolved").length;
+  const resolvedComments = visibleComments.filter((c) => c.status === "resolved");
   const pendingLinked = visibleComments.filter(
-    (c) => c.status === "pending" && Boolean(c.linkedConversationId)
+    (c) =>
+      c.status === "pending" &&
+      c.anchorType !== "canvas" &&
+      Boolean(c.linkedConversationId)
   );
-  const generatingAny = prototypes.some((p) => p.generationStatus === "generating");
+  const activeOpProto = scopedProtos.find((p) => p.generationStatus === "generating") ?? null;
+  const generatingAny = Boolean(activeOpProto);
+  const curatingAny = curatingReferenceIds.length > 0;
+  const activeOpLabel = activeOpProto?.generationLabel;
 
   const collapsedLabel = toast
     ? toast.message
-    : generatingAny
-      ? "Generando diseño…"
-      : workingCount > 0
-        ? "Aplicando comentarios…"
-        : mode === "pick"
-          ? "Señala un elemento"
-          : mode === "free-pin"
-            ? "Haz clic para dejar pin"
-            : mode === "interact"
-              ? "Interactuando"
-              : openCommentsCount > 0
-                ? `Comentarios (${openCommentsCount})`
-                : "Riquex Canvas";
+    : activeOpLabel === "Revisando…"
+      ? "Revisando diseño…"
+      : activeOpLabel === "Editando…"
+        ? "Editando diseño…"
+        : activeOpLabel && activeOpLabel !== "Generando…"
+          ? activeOpLabel
+          : generatingAny
+            ? "Generando diseño…"
+            : curatingAny
+              ? curatingReferenceIds.length > 1
+                ? `Curando ${curatingReferenceIds.length} referencias…`
+                : "Curando referencia con IA…"
+              : workingCount > 0
+                ? "Aplicando comentarios…"
+                : mode === "pick"
+                  ? "Señala un elemento"
+                  : mode === "free-pin"
+                    ? "Haz clic para dejar pin"
+                    : mode === "interact"
+                      ? "Interactuando"
+                      : openCommentsCount > 0
+                        ? `Comentarios (${openCommentsCount})`
+                        : "Riquex Canvas";
 
   useLayoutEffect(() => {
     const el = collapsedMeasureRef.current;
@@ -180,6 +197,52 @@ export function TopShellDrawer() {
   const handleDelete = async (id: string) => {
     const res = await apiFetch(`api/comments/${id}`, { method: "DELETE" });
     if (res.ok) removeComment(id);
+  };
+
+  const deleteCommentList = async (targets: CanvasComment[]) => {
+    if (targets.length === 0 || cleaning) return;
+    setCleaning(true);
+    try {
+      const results = await Promise.all(
+        targets.map(async (c) => {
+          const res = await apiFetch(`api/comments/${c.id}`, { method: "DELETE" });
+          return res.ok ? c.id : null;
+        })
+      );
+      let removed = 0;
+      for (const id of results) {
+        if (id) {
+          removeComment(id);
+          removed++;
+        }
+      }
+      if (removed > 0) {
+        showToast(
+          `${removed} comentario${removed === 1 ? "" : "s"} limpiado${removed === 1 ? "" : "s"}`,
+          "info"
+        );
+      }
+    } finally {
+      setCleaning(false);
+    }
+  };
+
+  const handleCleanComments = () => {
+    if (cleaning || visibleComments.length === 0) return;
+    if (resolvedComments.length > 0) {
+      void deleteCommentList(resolvedComments);
+      return;
+    }
+    useCanvasStore.getState().setDialog({
+      kind: "confirm",
+      title: "Limpiar comentarios",
+      message: `¿Seguro que quieres eliminar los ${visibleComments.length} comentarios de este chat?`,
+      confirmLabel: "Limpiar todo",
+      danger: true,
+      onConfirm: () => {
+        void deleteCommentList(visibleComments);
+      }
+    });
   };
 
   const handleResolve = async (c: CanvasComment) => {
@@ -242,7 +305,7 @@ export function TopShellDrawer() {
                 style={{ width: collapsedWidth, x: "-50%" }}
                 className="absolute left-1/2 top-0 flex h-[36px] items-center justify-center gap-2 whitespace-nowrap px-4 text-[11.5px] font-medium text-[var(--cs-ink-2)] transition-colors hover:text-[var(--cs-ink)]"
               >
-                {generatingAny || workingCount > 0 ? (
+                {generatingAny || workingCount > 0 || curatingAny ? (
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--cs-primary)]" />
                 ) : mode === "pick" ? (
                   <Crosshair className="h-3.5 w-3.5 shrink-0 text-[var(--cs-primary)]" />
@@ -296,6 +359,26 @@ export function TopShellDrawer() {
                       >
                         <Send className="h-3 w-3" />
                         <span>Enviar lote ({pendingLinked.length})</span>
+                      </button>
+                    )}
+                    {visibleComments.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={cleaning}
+                        onClick={handleCleanComments}
+                        title={
+                          resolvedComments.length > 0
+                            ? `Eliminar ${resolvedComments.length} comentario(s) resuelto(s)`
+                            : `Eliminar los ${visibleComments.length} comentarios de este chat`
+                        }
+                        className="inline-flex h-7 items-center gap-1 rounded-full bg-[var(--cs-surface)] px-2.5 text-[10.5px] font-medium text-[var(--cs-ink-2)] transition hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-coral)] disabled:opacity-40"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>
+                          {resolvedComments.length > 0
+                            ? `Limpiar (${resolvedComments.length})`
+                            : "Limpiar"}
+                        </span>
                       </button>
                     )}
                     <button

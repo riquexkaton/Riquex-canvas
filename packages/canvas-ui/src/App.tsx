@@ -110,12 +110,24 @@ export default function App() {
       }
       const key = e.key.toLowerCase();
       if (key === "v") setMode("move");
-      else if (key === "i") setMode("interact");
+      else if (key === "i") {
+        const state = useCanvasStore.getState();
+        if (state.playingPrototypeId) {
+          setMode("interact");
+        } else if (state.selectedPrototypeIds.length === 1) {
+          const selected = state.prototypes.find((p) => p.id === state.selectedPrototypeIds[0]);
+          if (selected && selected.interactive !== false) {
+            state.setPlayingPrototypeId(selected.id);
+          }
+        }
+      }
       else if (key === "c") setMode("pick");
       else if (key === "n") setMode("free-pin");
       else if (e.key === "/") {
-        e.preventDefault();
-        setLauncherOpen(true);
+        if (!useCanvasStore.getState().playingPrototypeId) {
+          e.preventDefault();
+          setLauncherOpen(true);
+        }
       } else if (e.key === "Escape") {
         const state = useCanvasStore.getState();
         if (state.draftComment) {

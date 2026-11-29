@@ -100,7 +100,7 @@ export function ContextMenu({ onNewPrototypeAt }: ContextMenuProps) {
   if (!contextMenu || isAnyGenerating) return <AnimatePresence />;
 
   const menuWidth = 256;
-  const menuHeight = contextMenu.kind === "node" ? 536 : 148;
+  const menuHeight = contextMenu.kind === "node" ? 584 : 148;
   const left = Math.max(10, Math.min(contextMenu.screenX, window.innerWidth - menuWidth - 10));
   const top = Math.max(10, Math.min(contextMenu.screenY, window.innerHeight - menuHeight - 10));
 
@@ -261,6 +261,44 @@ export function ContextMenu({ onNewPrototypeAt }: ContextMenuProps) {
   };
 
   const linkedReferenceId = prototypeReferenceMap[proto.id] ?? pinnedReferenceIds[0] ?? null;
+
+  const runVisualReview = async (mode: "fix" | "report") => {
+    const convId = proto.linkedConversationId ?? activeConversationId;
+    if (!convId) {
+      close();
+      showToast("Vincula primero este frame al chat para revisar la página.", "warn");
+      return;
+    }
+    close();
+    showToast(
+      mode === "fix"
+        ? `Auditando "${proto.title}" para revisión y corrección visual…`
+        : `Auditando "${proto.title}" (solo diagnóstico visual)…`,
+      "info"
+    );
+    try {
+      const res = await apiFetch(`api/prototypes/${encodeURIComponent(proto.id)}/visual-review`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conversationId: convId, mode })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.dispatched) {
+        const domCount = Number(data.findingsCount ?? 0);
+        const shots = Number(data.screenshotsCount ?? 1);
+        showToast(
+          `Revisión visual enviada (${domCount} alerta${domCount === 1 ? "" : "s"} DOM · ${shots} captura${shots === 1 ? "" : "s"})`,
+          "success"
+        );
+      } else if (data?.cancelled) {
+        showToast("Revisión cancelada", "info");
+      } else {
+        showToast(data?.reason || "No se pudo iniciar la revisión visual.", "warn");
+      }
+    } catch {
+      showToast("Error de red al iniciar la revisión visual.", "error");
+    }
+  };
 
   const verifyFidelity = async () => {
     if (!linkedReferenceId) {
@@ -446,6 +484,16 @@ export function ContextMenu({ onNewPrototypeAt }: ContextMenuProps) {
           <button type="button" onClick={() => void saveToLibrary()} className={ITEM_CLASS}>
             <BookmarkPlus className="h-3.5 w-3.5 text-[var(--cs-primary)]" />
             <span>Guardar en Biblioteca</span>
+          </button>
+
+          <button type="button" onClick={() => void runVisualReview("fix")} className={ITEM_CLASS}>
+            <ScanEye className="h-3.5 w-3.5 text-[var(--cs-primary)]" />
+            <span>Revisar (Mobile → 4K) y corregir</span>
+          </button>
+
+          <button type="button" onClick={() => void runVisualReview("report")} className={ITEM_CLASS}>
+            <ScanSearch className="h-3.5 w-3.5 text-[var(--cs-ink-2)]" />
+            <span>Solo diagnosticar (Mobile → 4K)</span>
           </button>
 
           {linkedReferenceId && (

@@ -1,0 +1,11 @@
+{
+  "riquex-canvas-sync": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./hooks/on-agent-stop.mjs",
+        "timeout": 5
+      }
+    ]
+  }
+}

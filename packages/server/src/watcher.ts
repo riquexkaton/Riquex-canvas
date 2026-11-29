@@ -2,12 +2,66 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import chokidar from "chokidar";
 import { WsEvent } from "@riquex/shared";
-import { CanvasStore } from "./store.js";
+import { CanvasStore, detectInteractiveFromHtml } from "./store.js";
+
+export type PrototypeSuppressScope = "all" | "meta";
 
 const suppressedPrototypes = new Map<string, number>();
+const cancelledPrototypes = new Map<string, number>();
+let suppressedSettingsUntil = 0;
+let suppressedCommentsUntil = 0;
 
-export function suppressPrototypeWatcher(prototypeId: string, ttlMs = 500): void {
-  suppressedPrototypes.set(prototypeId, Date.now() + ttlMs);
+export function suppressPrototypeWatcher(
+  prototypeId: string,
+  ttlMs = 500,
+  scope: PrototypeSuppressScope = "all"
+): void {
+  suppressedPrototypes.set(`${prototypeId}:${scope}`, Date.now() + ttlMs);
+}
+
+export function suppressSettingsWatcher(ttlMs = 600): void {
+  suppressedSettingsUntil = Date.now() + ttlMs;
+}
+
+export function suppressCommentsWatcher(ttlMs = 600): void {
+  suppressedCommentsUntil = Date.now() + ttlMs;
+}
+
+function isPrototypeFileSuppressed(prototypeId: string, fileName: string): boolean {
+  const now = Date.now();
+  const allKey = `${prototypeId}:all`;
+  const allUntil = suppressedPrototypes.get(allKey);
+  if (allUntil) {
+    if (now < allUntil) return true;
+    suppressedPrototypes.delete(allKey);
+  }
+  if (fileName === "prototype.json") {
+    const metaKey = `${prototypeId}:meta`;
+    const metaUntil = suppressedPrototypes.get(metaKey);
+    if (metaUntil) {
+      if (now < metaUntil) return true;
+      suppressedPrototypes.delete(metaKey);
+    }
+  }
+  return false;
+}
+
+export function markPrototypeCancelled(prototypeId: string, ttlMs = 120_000): void {
+  cancelledPrototypes.set(prototypeId, Date.now() + ttlMs);
+}
+
+export function clearPrototypeCancelled(prototypeId: string): void {
+  cancelledPrototypes.delete(prototypeId);
+}
+
+function isPrototypeCancelled(prototypeId: string): boolean {
+  const until = cancelledPrototypes.get(prototypeId);
+  if (!until) return false;
+  if (Date.now() > until) {
+    cancelledPrototypes.delete(prototypeId);
+    return false;
+  }
+  return true;
 }
 
 export function startPrototypeWatcher(
@@ -19,12 +73,17 @@ export function startPrototypeWatcher(
   }
 ) {
   const debounceMap = new Map<string, NodeJS.Timeout>();
+  const pendingFilesMap = new Map<string, Set<string>>();
   let uiReloadTimer: NodeJS.Timeout | null = null;
+  let settingsTimer: NodeJS.Timeout | null = null;
+  let commentsTimer: NodeJS.Timeout | null = null;
   const resolvedUiIndex = options?.uiDistDir
     ? path.resolve(options.uiDistDir, "index.html")
     : null;
+  const resolvedSettingsFile = path.resolve(store.settingsFile);
+  const resolvedCommentsFile = path.resolve(store.commentsFile);
 
-  const watchTargets = [store.prototypesDir];
+  const watchTargets = [store.prototypesDir, resolvedSettingsFile, resolvedCommentsFile];
   if (resolvedUiIndex) {
     watchTargets.push(resolvedUiIndex);
   }
@@ -49,19 +108,48 @@ export function startPrototypeWatcher(
       return;
     }
 
+    if (normalized === resolvedSettingsFile) {
+      if (Date.now() < suppressedSettingsUntil) return;
+      if (settingsTimer) clearTimeout(settingsTimer);
+      settingsTimer = setTimeout(async () => {
+        settingsTimer = null;
+        const settings = await store.readSettings();
+        broadcast({ type: "settings:updated", settings });
+      }, 60);
+      return;
+    }
+
+    if (normalized === resolvedCommentsFile) {
+      if (Date.now() < suppressedCommentsUntil) return;
+      if (commentsTimer) clearTimeout(commentsTimer);
+      commentsTimer = setTimeout(async () => {
+        commentsTimer = null;
+        const comments = await store.listComments();
+        broadcast({ type: "comments:sync", comments });
+      }, 60);
+      return;
+    }
+
     const relToProtos = path.relative(store.prototypesDir, normalized);
     if (relToProtos.startsWith("..")) return;
     const segments = relToProtos.split(path.sep);
     const prototypeId = segments[0];
     if (!prototypeId) return;
 
-    const suppressUntil = suppressedPrototypes.get(prototypeId);
-    if (suppressUntil && Date.now() < suppressUntil) {
+    if (isPrototypeCancelled(prototypeId)) {
+      void fs.rm(store.prototypeDir(prototypeId), { recursive: true, force: true }).catch(() => {});
       return;
     }
-    if (suppressUntil) {
-      suppressedPrototypes.delete(prototypeId);
+
+    const fileName = path.basename(normalized);
+    if (isPrototypeFileSuppressed(prototypeId, fileName)) {
+      return;
     }
+
+    const relFile = segments.slice(1).join("/");
+    const fileSet = pendingFilesMap.get(prototypeId) ?? new Set<string>();
+    fileSet.add(relFile);
+    pendingFilesMap.set(prototypeId, fileSet);
 
     const existingTimer = debounceMap.get(prototypeId);
     if (existingTimer) clearTimeout(existingTimer);
@@ -70,9 +158,12 @@ export function startPrototypeWatcher(
       prototypeId,
       setTimeout(async () => {
         debounceMap.delete(prototypeId);
-        const fileName = path.basename(normalized);
+        const changedFiles = Array.from(pendingFilesMap.get(prototypeId) ?? []);
+        pendingFilesMap.delete(prototypeId);
+        if (changedFiles.length === 0) return;
 
-        if (fileName === "prototype.json") {
+        const nonMetaFiles = changedFiles.filter((f) => path.basename(f) !== "prototype.json");
+        if (nonMetaFiles.length === 0) {
           const meta = await store.getPrototype(prototypeId);
           if (meta) {
             broadcast({ type: "prototype:updated", prototype: meta });
@@ -91,20 +182,33 @@ export function startPrototypeWatcher(
         );
         if (!meta) return;
 
-        if (fileName === "index.html") {
-          const snippet = await fs.readFile(normalized, "utf-8").catch(() => "");
+        const hasIndexHtml = nonMetaFiles.some(
+          (f) => f === "index.html" || path.basename(f) === "index.html"
+        );
+        if (hasIndexHtml) {
+          const snippet = await fs
+            .readFile(store.prototypeHtmlPath(prototypeId), "utf-8")
+            .catch(() => "");
           const isLoader = snippet.includes('data-rq-loader="true"');
 
           if (!isLoader) {
+            const patch: Partial<Pick<typeof meta, "generationStatus" | "generationLabel" | "interactive">> = {};
             if (meta.generationStatus === "generating") {
-              const updated = await store.updatePrototype(prototypeId, {
-                generationStatus: "ready",
-                generationLabel: undefined
-              });
+              patch.generationStatus = "ready";
+              patch.generationLabel = undefined;
+            }
+            const detectedInteractive = detectInteractiveFromHtml(snippet);
+            if (detectedInteractive !== undefined && detectedInteractive !== meta.interactive) {
+              patch.interactive = detectedInteractive;
+            }
+            if (Object.keys(patch).length > 0) {
+              suppressPrototypeWatcher(prototypeId, 400, "meta");
+              const updated = await store.updatePrototype(prototypeId, patch);
               if (updated) meta = updated;
             }
 
             // Auto-resolve any in_progress/queued comments for this frame when edited
+            suppressCommentsWatcher();
             const resolvedComments = await store.resolveActiveCommentsForPrototype(prototypeId);
             for (const c of resolvedComments) {
               broadcast({ type: "comment:updated", comment: c });
@@ -119,10 +223,10 @@ export function startPrototypeWatcher(
         broadcast({
           type: "prototype:reload",
           prototypeId,
-          changedFile: segments.slice(1).join("/"),
+          changedFile: hasIndexHtml ? "index.html" : nonMetaFiles[0],
           timestamp: Date.now()
         });
-      }, 20)
+      }, 25)
     );
   };
 

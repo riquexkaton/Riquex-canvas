@@ -1,7 +1,7 @@
 # Riquex Canvas — Flujo Rápido (HTML + Tailwind)
 
 - **Solo aplica estas reglas** cuando el usuario pida diseñar/editar en el Canvas o recibas un mensaje `[Riquex Canvas — ...]`.
-- **Crear frame (1 turno):** escribe un único HTML autocontenido en la ruta indicada en `Archivo:` (o en `C:/Users/Windows 11 Pro/Documents/Riquex/riquex-canvas-design/prototypes/<slug>/index.html` si vienes directo del chat) usando `write_file` (`Overwrite: true`).
+- **Crear frame (1 turno):** escribe un único HTML autocontenido en la ruta indicada en `Archivo:` (o en `~/.riquex-canvas/prototypes/<slug>/index.html`, expandiendo `~` al directorio home del usuario actual, si vienes directo del chat) usando `write_file` (`Overwrite: true`).
 - **Stack local automático:** el canvas inyecta Tailwind v4, Lucide (`<i data-lucide="nombre"></i>`, hidratado automáticamente) y `Chart.js` (si usas `new Chart(...)`). No hace falta agregar CDNs ni SVGs inline largos.
 - **Presupuesto v1 (velocidad y ahorro de tokens):** ~120–240 líneas limpias, 3–4 ítems de datos de ejemplo y diseño responsive (salvo en **Modo Fiel de página completa**, donde debes construir todas las secciones del mapa sin recortarlas).
 - **Frame no interactivo (página completa):** si el usuario pide un frame no interactivo o estático, incluye `<meta name="rq-interactive" content="false" />` en `<head>` (sin JS interactivo innecesario) para que el canvas muestre toda la página completa.

@@ -10,14 +10,26 @@ import tailwindcss from "@tailwindcss/vite";
  * `<link rel="stylesheet">` avoids CORS anonymous fetches completely.
  */
 function sidecarClassicHtmlPlugin(): Plugin {
+  const buildStamp = Date.now().toString(36);
+  const withVersion = (assetUrl: string) =>
+    assetUrl.includes("?") ? `${assetUrl}&v=${buildStamp}` : `${assetUrl}?v=${buildStamp}`;
   return {
     name: "sidecar-classic-html",
     enforce: "post",
     transformIndexHtml(html) {
       return html
-        .replace(/<script\s+type="module"\s+crossorigin\s+src="([^"]+)"><\/script>/g, '<script defer src="$1"></script>')
-        .replace(/<script\s+type="module"\s+src="([^"]+)"><\/script>/g, '<script defer src="$1"></script>')
-        .replace(/<link\s+rel="stylesheet"\s+crossorigin\s+href="([^"]+)">/g, '<link rel="stylesheet" href="$1">');
+        .replace(
+          /<script\s+type="module"\s+crossorigin\s+src="([^"]+)"><\/script>/g,
+          (_m, src: string) => `<script defer src="${withVersion(src)}"></script>`
+        )
+        .replace(
+          /<script\s+type="module"\s+src="([^"]+)"><\/script>/g,
+          (_m, src: string) => `<script defer src="${withVersion(src)}"></script>`
+        )
+        .replace(
+          /<link\s+rel="stylesheet"\s+crossorigin\s+href="([^"]+)">/g,
+          (_m, href: string) => `<link rel="stylesheet" href="${withVersion(href)}">`
+        );
     }
   };
 }

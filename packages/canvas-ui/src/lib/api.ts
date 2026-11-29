@@ -23,7 +23,7 @@ export function apiFetch(relPath: string, init: RequestInit = {}): Promise<Respo
   if (token) {
     headers.set("X-Sidecar-Token", token);
   }
-  return fetch(apiUrl(relPath), { ...init, headers });
+  return fetch(apiUrl(relPath), { cache: "no-store", ...init, headers });
 }
 
 export function wsUrl(relPath = "ws"): string {

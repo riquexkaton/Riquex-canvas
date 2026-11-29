@@ -1,10 +1,11 @@
 {
   "name": "riquex-canvas-design",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0-beta.1",
   "type": "module",
   "scripts": {
     "build": "pnpm --filter @riquex/shared build && pnpm --filter @riquex/bridge build && pnpm --filter @riquex/prototype-kit build && pnpm --filter @riquex/canvas-ui build && pnpm --filter @riquex/server build",
+    "pack:plugin": "pnpm build && node scripts/pack-plugin.mjs",
     "sync:skills": "node scripts/sync-bundled-skills.mjs",
     "sync:official-skills": "node scripts/sync-official-skills.mjs && node scripts/sync-bundled-skills.mjs",
     "dev:server": "pnpm --filter @riquex/server dev",

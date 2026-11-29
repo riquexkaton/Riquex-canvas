@@ -1,6 +1,6 @@
 {
   "name": "@riquex/server",
-  "version": "0.2.0",
+  "version": "0.2.0-beta.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,7 +11,7 @@
   "dependencies": {
     "@hono/node-server": "^2.1.9",
     "@riquex/shared": "workspace:*",
-    "chokidar": "^6.0.0",
+    "chokidar": "^4.0.3",
     "hono": "^4.13.19",
     "playwright-core": "^1.65.1",
     "ws": "^8.23.0",

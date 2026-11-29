@@ -104,6 +104,7 @@ export function BottomPromptBar() {
 
   const {
     launcherOpen,
+    playingPrototypeId,
     prototypes,
     selectedPrototypeIds,
     activeConversationId,
@@ -122,6 +123,7 @@ export function BottomPromptBar() {
   } = useCanvasStore(
     useShallow((s) => ({
       launcherOpen: s.launcherOpen,
+      playingPrototypeId: s.playingPrototypeId,
       prototypes: s.prototypes,
       selectedPrototypeIds: s.selectedPrototypeIds,
       activeConversationId: s.activeConversationId,
@@ -379,6 +381,8 @@ export function BottomPromptBar() {
                 : "Generando nuevo frame…",
           "success"
         );
+      } else if (data.cancelled) {
+        // Already cancelled via the Detener button during the grace window
       } else {
         showToast(data.reason || "No se pudo enviar el mensaje.", "warn");
       }
@@ -404,8 +408,10 @@ export function BottomPromptBar() {
   const targetWidth = Math.min(EXPANDED_WIDTH, Math.max(320, viewportWidth - 108));
   const collapsedPreview = text.trim() ? text.trim() : "Escribir a Antigravity…";
 
+  if (playingPrototypeId) return null;
+
   return (
-    <div className="pointer-events-none absolute bottom-0 left-0 right-0 z-30 flex justify-center">
+    <div className="pointer-events-none absolute bottom-0 left-0 right-0 z-[60] flex justify-center">
       <div
         ref={collapsedMeasureRef}
         aria-hidden="true"

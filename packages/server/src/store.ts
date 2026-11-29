@@ -1,12 +1,16 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import {
   CanvasComment,
   CanvasCommentSchema,
+  CanvasSettings,
+  CanvasSettingsSchema,
   CommentStatus,
   CreateCommentInput,
   CreatePrototypeInput,
+  DEFAULT_CANVAS_SETTINGS,
   PrototypeMeta,
   PrototypeMetaSchema,
   VIEWPORT_DIMENSIONS
@@ -30,11 +34,25 @@ const MORPH_SHAPES = [
 
 export function buildSkeletonHtml(
   title: string,
-  opts?: { subtitle?: string; viewport?: "desktop" | "tablet" | "mobile" | "custom" }
+  opts?: {
+    subtitle?: string;
+    viewport?: "desktop" | "tablet" | "mobile" | "custom";
+    accentHue?: number;
+    accentIntensity?: number;
+  }
 ): string {
   const isMobile = opts?.viewport === "mobile";
   const stageSize = isMobile ? 98 : 128;
   const morphValues = [...MORPH_SHAPES, MORPH_SHAPES[0]].join(";");
+  const initHue =
+    typeof opts?.accentHue === "number" && Number.isFinite(opts.accentHue)
+      ? ((Math.round(opts.accentHue) % 360) + 360) % 360
+      : 290;
+  const initIntensity =
+    typeof opts?.accentIntensity === "number" && Number.isFinite(opts.accentIntensity)
+      ? Math.max(0, Math.min(100, Math.round(opts.accentIntensity)))
+      : 72;
+  const initChroma = ((initIntensity / 100) * 0.115).toFixed(4);
 
   return `<!doctype html>
 <html lang="es">
@@ -45,14 +63,20 @@ export function buildSkeletonHtml(
     <script>
       (function () {
         try {
-          var hue = Number(localStorage.getItem("rq_accent_hue"));
-          var intensity = Number(localStorage.getItem("rq_accent_intensity"));
+          var rawHue = localStorage.getItem("rq_accent_hue");
+          var rawIntensity = localStorage.getItem("rq_accent_intensity");
           var root = document.documentElement;
-          if (Number.isFinite(hue) && hue >= 0 && hue <= 360) {
-            root.style.setProperty("--cs-hue", String(Math.round(hue)));
+          if (rawHue !== null && rawHue.trim() !== "") {
+            var hue = Number(rawHue);
+            if (Number.isFinite(hue) && hue >= 0 && hue <= 360) {
+              root.style.setProperty("--cs-hue", String(Math.round(hue)));
+            }
           }
-          if (Number.isFinite(intensity) && intensity >= 0 && intensity <= 100) {
-            root.style.setProperty("--cs-chroma", ((intensity / 100) * 0.115).toFixed(4));
+          if (rawIntensity !== null && rawIntensity.trim() !== "") {
+            var intensity = Number(rawIntensity);
+            if (Number.isFinite(intensity) && intensity >= 0 && intensity <= 100) {
+              root.style.setProperty("--cs-chroma", ((intensity / 100) * 0.115).toFixed(4));
+            }
           }
         } catch (e) {}
       })();
@@ -60,8 +84,8 @@ export function buildSkeletonHtml(
     <style>
       :root {
         color-scheme: dark;
-        --cs-hue: 290;
-        --cs-chroma: 0.0828;
+        --cs-hue: ${initHue};
+        --cs-chroma: ${initChroma};
         --cs-canvas: oklch(0.152 calc(var(--cs-chroma) * 0.24) var(--cs-hue));
         --cs-ink: oklch(0.935 calc(var(--cs-chroma) * 0.22) var(--cs-hue));
         --cs-ink-2: oklch(0.72 calc(var(--cs-chroma) * 0.28) var(--cs-hue));
@@ -158,6 +182,7 @@ export class CanvasStore {
   readonly canvasDir: string;
   readonly capturesDir: string;
   readonly commentsFile: string;
+  readonly settingsFile: string;
 
   constructor(workspaceDir: string) {
     this.workspaceDir = workspaceDir;
@@ -165,16 +190,61 @@ export class CanvasStore {
     this.canvasDir = path.join(workspaceDir, ".canvas");
     this.capturesDir = path.join(this.canvasDir, "captures");
     this.commentsFile = path.join(this.canvasDir, "comments.json");
+    const home = process.env.USERPROFILE || process.env.HOME || os.homedir();
+    this.settingsFile =
+      process.env.RIQUEX_SETTINGS_FILE ||
+      path.join(home, ".riquex-canvas", "settings.json");
   }
 
   async init(): Promise<void> {
     await fs.mkdir(this.prototypesDir, { recursive: true });
     await fs.mkdir(this.capturesDir, { recursive: true });
+    await fs.mkdir(path.dirname(this.settingsFile), { recursive: true });
     try {
       await fs.access(this.commentsFile);
     } catch {
       await fs.writeFile(this.commentsFile, "[]\n", "utf-8");
     }
+    try {
+      await fs.access(this.settingsFile);
+    } catch {
+      await fs.writeFile(
+        this.settingsFile,
+        JSON.stringify(DEFAULT_CANVAS_SETTINGS, null, 2) + "\n",
+        "utf-8"
+      );
+    }
+  }
+
+  async readSettings(): Promise<CanvasSettings> {
+    try {
+      const raw = await fs.readFile(this.settingsFile, "utf-8");
+      const parsed = CanvasSettingsSchema.safeParse(JSON.parse(raw));
+      return parsed.success ? parsed.data : { ...DEFAULT_CANVAS_SETTINGS };
+    } catch {
+      return { ...DEFAULT_CANVAS_SETTINGS };
+    }
+  }
+
+  async updateSettings(patch: Partial<CanvasSettings>): Promise<CanvasSettings> {
+    const current = await this.readSettings();
+    const merged: Record<string, unknown> = { ...current };
+    if (typeof patch.accentHue === "number" && Number.isFinite(patch.accentHue)) {
+      merged.accentHue = ((Math.round(patch.accentHue) % 360) + 360) % 360;
+    }
+    if (typeof patch.accentIntensity === "number" && Number.isFinite(patch.accentIntensity)) {
+      merged.accentIntensity = Math.max(0, Math.min(100, Math.round(patch.accentIntensity)));
+    }
+    if (typeof patch.autoRun === "boolean") {
+      merged.autoRun = patch.autoRun;
+    }
+    if (typeof patch.showPins === "boolean") {
+      merged.showPins = patch.showPins;
+    }
+    const next = CanvasSettingsSchema.parse(merged);
+    await fs.mkdir(path.dirname(this.settingsFile), { recursive: true });
+    await fs.writeFile(this.settingsFile, JSON.stringify(next, null, 2) + "\n", "utf-8");
+    return next;
   }
 
   prototypeDir(id: string): string {
@@ -306,13 +376,16 @@ export class CanvasStore {
     const dir = this.prototypeDir(id);
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(this.prototypeMetaPath(id), JSON.stringify(meta, null, 2) + "\n", "utf-8");
+    const settings = input.html?.trim() ? null : await this.readSettings();
     await fs.writeFile(
       this.prototypeHtmlPath(id),
       input.html?.trim()
         ? input.html
         : buildSkeletonHtml(meta.title, {
             viewport: meta.viewport,
-            subtitle: input.generationLabel
+            subtitle: input.generationLabel,
+            accentHue: settings?.accentHue,
+            accentIntensity: settings?.accentIntensity
           }),
       "utf-8"
     );
@@ -489,6 +562,10 @@ export class CanvasStore {
       reply?: { author: "user" | "antigravity"; body: string };
       lastError?: string;
       linkedConversationId?: string | null;
+      x?: number;
+      y?: number;
+      anchorType?: CanvasComment["anchorType"];
+      clearDom?: boolean;
     }
   ): Promise<CanvasComment | null> {
     const comments = await this.listComments();
@@ -509,6 +586,10 @@ export class CanvasStore {
     const updated: CanvasComment = {
       ...current,
       status: patch.status ?? current.status,
+      x: typeof patch.x === "number" && Number.isFinite(patch.x) ? Math.round(patch.x) : current.x,
+      y: typeof patch.y === "number" && Number.isFinite(patch.y) ? Math.round(patch.y) : current.y,
+      anchorType: patch.anchorType ?? current.anchorType,
+      dom: patch.clearDom ? undefined : current.dom,
       linkedConversationId:
         patch.linkedConversationId !== undefined
           ? patch.linkedConversationId

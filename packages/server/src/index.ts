@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Hono } from "hono";
@@ -18,20 +19,54 @@ import {
   UploadReferenceInputSchema,
   VIEWPORT_DIMENSIONS,
   ViewportPresetSchema,
+  VisualReviewModeSchema,
   WsEvent
 } from "@riquex/shared";
 import { buildSkeletonHtml, CanvasStore } from "./store.js";
 import { AntigravityDispatcher } from "./dispatcher.js";
 import { ReferenceLibraryRegistry } from "./references.js";
-import { captureLocalPreviewScreenshot } from "./urlExtractor.js";
+import { captureLocalPreviewScreenshot, detectInstalledBrowser, inspectLocalPreview } from "./urlExtractor.js";
 import { registerPreviewRoutes } from "./preview.js";
-import { startPrototypeWatcher, suppressPrototypeWatcher } from "./watcher.js";
+import {
+  clearPrototypeCancelled,
+  markPrototypeCancelled,
+  startPrototypeWatcher,
+  suppressCommentsWatcher,
+  suppressPrototypeWatcher,
+  suppressSettingsWatcher
+} from "./watcher.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..", "..", "..");
-const workspaceDir = process.env.RIQUEX_WORKSPACE_DIR || repoRoot;
-const bridgeDistPath = path.join(repoRoot, "packages", "bridge", "dist", "inspector-bridge.js");
-const uiDistDir = path.join(repoRoot, "packages", "canvas-ui", "dist");
+const isMonorepo = fs.existsSync(path.join(repoRoot, "pnpm-workspace.yaml"));
+const defaultUserWorkspace = path.join(os.homedir(), ".riquex-canvas");
+const workspaceDir =
+  process.env.RIQUEX_WORKSPACE_DIR ||
+  (isMonorepo ? repoRoot : defaultUserWorkspace);
+
+function resolveAssetPath(envKey: string, packagedRel: string[], monorepoRel: string[]): string {
+  const envVal = process.env[envKey];
+  if (envVal && fs.existsSync(envVal)) return envVal;
+  const packagedPath = path.join(__dirname, ...packagedRel);
+  if (fs.existsSync(packagedPath)) return packagedPath;
+  return path.join(repoRoot, ...monorepoRel);
+}
+
+const bridgeDistPath = resolveAssetPath(
+  "RIQUEX_BRIDGE_DIST",
+  ["bridge", "inspector-bridge.js"],
+  ["packages", "bridge", "dist", "inspector-bridge.js"]
+);
+const uiDistDir = resolveAssetPath(
+  "RIQUEX_UI_DIST",
+  ["ui"],
+  ["packages", "canvas-ui", "dist"]
+);
+const kitDistDir = resolveAssetPath(
+  "RIQUEX_KIT_DIST",
+  ["kit"],
+  ["packages", "prototype-kit", "dist"]
+);
 
 const port = Number(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || process.env.PORT || 4173);
 const serverConversationId = process.env.ANTIGRAVITY_CONVERSATION_ID || null;
@@ -49,9 +84,250 @@ for (const existingProto of await store.listPrototypes()) {
     });
   }
 }
+for (const existingComment of await store.listComments()) {
+  if (existingComment.status === "in_progress" || existingComment.status === "queued") {
+    await store.updateComment(existingComment.id, {
+      status: existingComment.anchorType === "canvas" ? "pending" : "resolved"
+    });
+  }
+}
 
 const wsClients = new Set<WSContext>();
 const sseClients = new Set<(payload: string) => void>();
+const cancelledReviews = new Set<string>();
+const pendingPromptCancels = new Map<string, () => void>();
+const operationSafetyTimers = new Map<string, NodeJS.Timeout>();
+const operationPollIntervals = new Map<string, NodeJS.Timeout>();
+const curatingReferences = new Map<
+  string,
+  {
+    conversationId: string | null;
+    startedAt: number;
+    safetyTimer: NodeJS.Timeout;
+    pollInterval?: NodeJS.Timeout;
+  }
+>();
+const PROMPT_GRACE_MS = 1500;
+
+function getCuratingReferenceIds(): string[] {
+  return Array.from(curatingReferences.keys());
+}
+
+function clearReferenceCurating(referenceId: string): boolean {
+  const active = curatingReferences.get(referenceId);
+  if (!active) return false;
+  clearTimeout(active.safetyTimer);
+  if (active.pollInterval) clearInterval(active.pollInterval);
+  curatingReferences.delete(referenceId);
+  return true;
+}
+
+async function broadcastReferencesUpdate(opts?: {
+  updatedIds?: string[];
+  deletedIds?: string[];
+}) {
+  const [entries, config] = await Promise.all([
+    references.listReferences(),
+    references.readConfig()
+  ]);
+  broadcast({
+    type: "references:updated",
+    timestamp: Date.now(),
+    references: entries,
+    useCuratedReferences: config.useCuratedReferences,
+    curatingReferenceIds: getCuratingReferenceIds(),
+    ...(opts?.updatedIds && opts.updatedIds.length > 0 ? { updatedIds: opts.updatedIds } : {}),
+    ...(opts?.deletedIds && opts.deletedIds.length > 0 ? { deletedIds: opts.deletedIds } : {})
+  });
+}
+
+function armReferenceCurating(
+  referenceId: string,
+  conversationId: string | null,
+  ms = 120_000
+) {
+  clearReferenceCurating(referenceId);
+  const startedAt = Date.now();
+  let pollInterval: NodeJS.Timeout | undefined;
+
+  if (conversationId && process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN) {
+    let sawRunning = false;
+    pollInterval = setInterval(async () => {
+      if (!curatingReferences.has(referenceId)) return;
+      const elapsed = Date.now() - startedAt;
+      if (elapsed < 2200) return;
+      const runState = await queryConversationRunState(conversationId);
+      if (!runState) return;
+      if (runState === "RUN_STATE_RUNNING") {
+        sawRunning = true;
+        return;
+      }
+      if (runState === "RUN_STATE_IDLE" && (sawRunning || elapsed >= 6500)) {
+        if (clearReferenceCurating(referenceId)) {
+          await references.syncFromDisk([referenceId]);
+          await broadcastReferencesUpdate({ updatedIds: [referenceId] });
+        }
+      }
+    }, 1300);
+    pollInterval.unref?.();
+  }
+
+  const safetyTimer = setTimeout(async () => {
+    if (clearReferenceCurating(referenceId)) {
+      await references.syncFromDisk([referenceId]);
+      await broadcastReferencesUpdate({ updatedIds: [referenceId] });
+    }
+  }, ms);
+  safetyTimer.unref?.();
+
+  curatingReferences.set(referenceId, {
+    conversationId,
+    startedAt,
+    safetyTimer,
+    pollInterval
+  });
+}
+
+async function buildFullStatePayload() {
+  const [prototypes, comments, settings, refEntries, refConfig] = await Promise.all([
+    store.listPrototypes(),
+    store.listComments(),
+    store.readSettings(),
+    references.listReferences(),
+    references.readConfig()
+  ]);
+  return {
+    prototypes,
+    comments,
+    settings,
+    references: refEntries,
+    useCuratedReferences: refConfig.useCuratedReferences,
+    curatingReferenceIds: getCuratingReferenceIds(),
+    serverConversationId,
+    agentapiAvailable: dispatcher.isAgentApiAvailable(),
+    workspaceDir
+  };
+}
+
+function clearOperationSafetyTimer(prototypeId: string) {
+  const existing = operationSafetyTimers.get(prototypeId);
+  if (existing) {
+    clearTimeout(existing);
+    operationSafetyTimers.delete(prototypeId);
+  }
+  const poller = operationPollIntervals.get(prototypeId);
+  if (poller) {
+    clearInterval(poller);
+    operationPollIntervals.delete(prototypeId);
+  }
+}
+
+async function clearNonSkeletonGenerating(prototypeId: string): Promise<boolean> {
+  clearOperationSafetyTimer(prototypeId);
+  const current = await store.getPrototype(prototypeId);
+  if (!current || current.generationStatus !== "generating") return false;
+  const html = await fs.promises
+    .readFile(store.prototypeHtmlPath(prototypeId), "utf-8")
+    .catch(() => "");
+  if (html.includes('data-rq-loader="true"')) return false;
+  const restored = await store.updatePrototype(prototypeId, {
+    generationStatus: "ready",
+    generationLabel: undefined
+  });
+  if (restored) {
+    suppressPrototypeWatcher(prototypeId, 400, "meta");
+    broadcast({ type: "prototype:updated", prototype: restored });
+    return true;
+  }
+  return false;
+}
+
+async function queryConversationRunState(conversationId: string): Promise<string | null> {
+  const lsAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
+  const csrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
+  if (!lsAddr || !csrf || !conversationId) return null;
+  try {
+    const res = await fetch(
+      `http://${lsAddr}/product.v1.ConversationService/GetConversation`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Connect-Protocol-Version": "1",
+          "x-antigravity-csrf-token": csrf
+        },
+        body: JSON.stringify({ conversationId }),
+        signal: AbortSignal.timeout(1500)
+      }
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      conversation?: { state?: { runState?: string } };
+      state?: { runState?: string };
+    };
+    return data?.conversation?.state?.runState ?? data?.state?.runState ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function armOperationSafetyTimer(
+  prototypeId: string,
+  ms = 110_000,
+  conversationId?: string | null
+) {
+  clearOperationSafetyTimer(prototypeId);
+  const startedAt = Date.now();
+
+  if (conversationId && process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN) {
+    let sawRunning = false;
+    const poller = setInterval(async () => {
+      const elapsed = Date.now() - startedAt;
+      if (elapsed < 2200) return;
+      const runState = await queryConversationRunState(conversationId);
+      if (!runState) return;
+      if (runState === "RUN_STATE_RUNNING") {
+        sawRunning = true;
+        return;
+      }
+      if (runState === "RUN_STATE_IDLE" && (sawRunning || elapsed >= 5500)) {
+        await clearNonSkeletonGenerating(prototypeId);
+      }
+    }, 1200);
+    poller.unref?.();
+    operationPollIntervals.set(prototypeId, poller);
+  }
+
+  const timer = setTimeout(async () => {
+    await clearNonSkeletonGenerating(prototypeId);
+  }, ms);
+  timer.unref?.();
+  operationSafetyTimers.set(prototypeId, timer);
+}
+
+function waitPromptGraceWindow(ids: string[], ms: number): Promise<boolean> {
+  if (ids.length === 0 || ms <= 0) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let settled = false;
+    const cleanup = () => {
+      for (const id of ids) pendingPromptCancels.delete(id);
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(false);
+    }, ms);
+    const abort = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      cleanup();
+      resolve(true);
+    };
+    for (const id of ids) pendingPromptCancels.set(id, abort);
+  });
+}
 
 function broadcast(event: WsEvent) {
   const payload = JSON.stringify(event);
@@ -72,6 +348,7 @@ function broadcast(event: WsEvent) {
 }
 
 const dispatcher = new AntigravityDispatcher(store, (comment) => {
+  suppressCommentsWatcher();
   broadcast({ type: "comment:updated", comment });
 });
 
@@ -88,6 +365,13 @@ app.use("*", async (c, next) => {
   await next();
   c.header("Access-Control-Allow-Origin", "*");
   c.header("Access-Control-Allow-Headers", "*");
+  if (
+    c.req.path.startsWith("/api/") &&
+    c.req.path !== "/api/events" &&
+    !c.res.headers.has("Cache-Control")
+  ) {
+    c.header("Cache-Control", "no-store");
+  }
 });
 
 app.get("/preload.js", async (c) => {
@@ -115,6 +399,7 @@ app.post("/_sidecar/get-conversation-metadata", (c) => c.json({ ok: true }));
 app.get("/api/health", (c) =>
   c.json({
     ok: true,
+    version: "0.2.0-beta.1",
     workspaceDir,
     port,
     serverConversationId,
@@ -122,18 +407,60 @@ app.get("/api/health", (c) =>
   })
 );
 
-app.get("/api/state", async (c) => {
-  const [prototypes, comments] = await Promise.all([
-    store.listPrototypes(),
-    store.listComments()
-  ]);
+app.get("/api/diagnostics", async (c) => {
+  const browser = detectInstalledBrowser();
+  const logCandidates = [
+    path.join(store.canvasDir, "sidecar.log"),
+    path.join(os.homedir(), ".riquex-canvas", "sidecar.log")
+  ];
+  let recentLogs: string[] = [];
+  for (const logPath of logCandidates) {
+    if (fs.existsSync(logPath)) {
+      const raw = await fs.promises.readFile(logPath, "utf-8").catch(() => "");
+      if (raw.trim()) {
+        recentLogs = raw.trim().split(/\r?\n/).slice(-30);
+        break;
+      }
+    }
+  }
   return c.json({
-    prototypes,
-    comments,
-    serverConversationId,
+    ok: true,
+    version: "0.2.0-beta.1",
+    platform: process.platform,
+    arch: process.arch,
+    nodeVersion: process.version,
+    port,
     agentapiAvailable: dispatcher.isAgentApiAvailable(),
-    workspaceDir
+    browserDetected: Boolean(browser.executablePath),
+    browserName: browser.executablePath ? path.basename(browser.executablePath) : browser.channel ?? null,
+    assetsReady: {
+      ui: fs.existsSync(path.join(uiDistDir, "index.html")),
+      bridge: fs.existsSync(bridgeDistPath),
+      kit: fs.existsSync(path.join(kitDistDir, "tailwind-browser.js"))
+    },
+    recentLogs
   });
+});
+
+app.get("/api/state", async (c) => {
+  return c.json(await buildFullStatePayload());
+});
+
+app.get("/api/settings", async (c) => {
+  return c.json(await store.readSettings());
+});
+
+app.patch("/api/settings", async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  suppressSettingsWatcher();
+  const updated = await store.updateSettings({
+    accentHue: typeof body?.accentHue === "number" ? body.accentHue : undefined,
+    accentIntensity: typeof body?.accentIntensity === "number" ? body.accentIntensity : undefined,
+    autoRun: typeof body?.autoRun === "boolean" ? body.autoRun : undefined,
+    showPins: typeof body?.showPins === "boolean" ? body.showPins : undefined
+  });
+  broadcast({ type: "settings:updated", settings: updated });
+  return c.json(updated);
 });
 
 // Prototypes CRUD
@@ -151,6 +478,7 @@ app.post("/api/prototypes", async (c) => {
     lastActiveConversationId = parsed.data.linkedConversationId;
   }
   const proto = await store.createPrototype(parsed.data);
+  clearPrototypeCancelled(proto.id);
   suppressPrototypeWatcher(proto.id, 400);
   broadcast({ type: "prototype:updated", prototype: proto });
   broadcast({ type: "canvas:focus", prototypeId: proto.id });
@@ -173,7 +501,7 @@ app.patch("/api/prototypes/:id", async (c) => {
   }
   const updated = await store.updatePrototype(id, patch);
   if (!updated) return c.json({ error: "Not found" }, 404);
-  suppressPrototypeWatcher(id, 400);
+  suppressPrototypeWatcher(id, 400, "meta");
   broadcast({ type: "prototype:updated", prototype: updated });
   return c.json(updated);
 });
@@ -231,6 +559,126 @@ app.delete("/api/prototypes/:id", async (c) => {
   return c.json({ ok: true });
 });
 
+app.post("/api/prototypes/:id/cancel", async (c) => {
+  const id = c.req.param("id");
+  const pendingAbort = pendingPromptCancels.get(id);
+  const abortedBeforeDispatch = Boolean(pendingAbort);
+  if (pendingAbort) {
+    pendingAbort();
+  }
+  cancelledReviews.add(id);
+  clearOperationSafetyTimer(id);
+  const proto = await store.getPrototype(id);
+  if (!proto) return c.json({ ok: false, error: "Frame no encontrado" }, 404);
+
+  const html = await fs.promises.readFile(store.prototypeHtmlPath(id), "utf-8").catch(() => "");
+  const isNewSkeleton = html.includes('data-rq-loader="true"');
+
+  if (isNewSkeleton) {
+    markPrototypeCancelled(id, 120_000);
+    await store.deletePrototype(id);
+    broadcast({ type: "prototype:deleted", prototypeId: id });
+    return c.json({
+      ok: true,
+      action: "deleted",
+      abortedBeforeDispatch,
+      prototypeId: id
+    });
+  }
+
+  const reverted = await store.updatePrototype(id, {
+    generationStatus: "ready",
+    generationLabel: undefined
+  });
+  if (reverted) {
+    suppressPrototypeWatcher(id, 400, "meta");
+    broadcast({ type: "prototype:updated", prototype: reverted });
+  }
+
+  // Reset any in_progress/queued comments on this prototype back to pending
+  const comments = await store.listComments();
+  for (const cm of comments) {
+    if (cm.prototypeId === id && (cm.status === "in_progress" || cm.status === "queued")) {
+      suppressCommentsWatcher();
+      const updatedComment = await store.updateComment(cm.id, { status: "pending" });
+      if (updatedComment) broadcast({ type: "comment:updated", comment: updatedComment });
+    }
+  }
+
+  return c.json({
+    ok: true,
+    action: "stopped",
+    abortedBeforeDispatch,
+    prototype: reverted
+  });
+});
+
+// Lifecycle Stop hook endpoint (called automatically by Antigravity Stop hook when a turn finishes)
+app.post("/api/hooks/agent-stop", async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const convId =
+    typeof body?.conversationId === "string" && body.conversationId.trim()
+      ? body.conversationId.trim()
+      : null;
+  const reason = typeof body?.terminationReason === "string" ? body.terminationReason : "NO_TOOL_CALL";
+  const isAbortReason = reason === "USER_CANCELED" || reason === "ERROR";
+
+  const protos = await store.listPrototypes();
+  let clearedCount = 0;
+
+  for (const proto of protos) {
+    if (proto.generationStatus !== "generating") continue;
+    if (convId && proto.linkedConversationId && proto.linkedConversationId !== convId) continue;
+
+    const html = await fs.promises
+      .readFile(store.prototypeHtmlPath(proto.id), "utf-8")
+      .catch(() => "");
+    const isSkeleton = html.includes('data-rq-loader="true"');
+
+    if (isSkeleton) {
+      if (isAbortReason) {
+        clearOperationSafetyTimer(proto.id);
+        await store.deletePrototype(proto.id);
+        broadcast({ type: "prototype:deleted", prototypeId: proto.id });
+        clearedCount++;
+      }
+      continue;
+    }
+
+    const cleared = await clearNonSkeletonGenerating(proto.id);
+    if (cleared) clearedCount++;
+  }
+
+  if (isAbortReason) {
+    const comments = await store.listComments();
+    for (const cm of comments) {
+      if (convId && cm.linkedConversationId && cm.linkedConversationId !== convId) continue;
+      if (cm.status === "in_progress" || cm.status === "queued") {
+        suppressCommentsWatcher();
+        const updated = await store.updateComment(cm.id, { status: "pending" });
+        if (updated) broadcast({ type: "comment:updated", comment: updated });
+      }
+    }
+  }
+
+  // Finalize any active AI reference curations tied to this turn and force disk sync
+  const finishedCuratingIds: string[] = [];
+  for (const [refId, info] of curatingReferences.entries()) {
+    if (convId && info.conversationId && info.conversationId !== convId) continue;
+    finishedCuratingIds.push(refId);
+  }
+  if (finishedCuratingIds.length > 0) {
+    for (const refId of finishedCuratingIds) {
+      clearReferenceCurating(refId);
+    }
+    await references.syncFromDisk(finishedCuratingIds);
+    await broadcastReferencesUpdate({ updatedIds: finishedCuratingIds });
+    clearedCount += finishedCuratingIds.length;
+  }
+
+  return c.json({ ok: true, clearedCount });
+});
+
 // Comments CRUD & dispatch
 app.get("/api/comments", async (c) => {
   return c.json(await store.listComments());
@@ -245,11 +693,19 @@ app.post("/api/comments", async (c) => {
   if (parsed.data.activeConversationId) {
     lastActiveConversationId = parsed.data.activeConversationId;
   }
-  const comment = await store.createComment(parsed.data);
+  suppressCommentsWatcher();
+  const comment = await store.createComment({
+    ...parsed.data,
+    autoDispatch: parsed.data.anchorType === "canvas" ? false : parsed.data.autoDispatch
+  });
   broadcast({ type: "comment:created", comment });
 
   let dispatchResult = null;
-  if (parsed.data.autoDispatch && comment.linkedConversationId) {
+  if (
+    parsed.data.autoDispatch &&
+    comment.anchorType !== "canvas" &&
+    comment.linkedConversationId
+  ) {
     dispatchResult = await dispatcher.dispatchComment(comment.id);
   }
   return c.json({ comment, dispatch: dispatchResult }, 201);
@@ -258,11 +714,19 @@ app.post("/api/comments", async (c) => {
 app.patch("/api/comments/:id", async (c) => {
   const id = c.req.param("id");
   const body = await c.req.json().catch(() => ({}));
+  suppressCommentsWatcher();
   const updated = await store.updateComment(id, {
     status: body.status,
     reply: body.reply,
     lastError: body.lastError,
-    linkedConversationId: body.linkedConversationId
+    linkedConversationId: body.linkedConversationId,
+    x: typeof body.x === "number" ? body.x : undefined,
+    y: typeof body.y === "number" ? body.y : undefined,
+    anchorType:
+      body.anchorType === "canvas" || body.anchorType === "artboard" || body.anchorType === "dom"
+        ? body.anchorType
+        : undefined,
+    clearDom: body.clearDom === true
   });
   if (!updated) return c.json({ error: "Not found" }, 404);
   broadcast({ type: "comment:updated", comment: updated });
@@ -291,6 +755,7 @@ app.post("/api/comments/dispatch-batch", async (c) => {
 
 app.delete("/api/comments/:id", async (c) => {
   const id = c.req.param("id");
+  suppressCommentsWatcher();
   const ok = await store.deleteComment(id);
   if (!ok) return c.json({ error: "Not found" }, 404);
   broadcast({ type: "comment:deleted", commentId: id });
@@ -455,12 +920,15 @@ app.post("/api/prompt", async (c) => {
             ? selectedPrototype.y
             : undefined;
 
+      const currentSettings = await store.readSettings();
       const created = await store.createPrototype({
         title: frameTitle,
         description: prompt.slice(0, 160),
         html: buildSkeletonHtml(frameTitle, {
           subtitle: "Generando diseño…",
-          viewport: inferredViewport
+          viewport: inferredViewport,
+          accentHue: currentSettings.accentHue,
+          accentIntensity: currentSettings.accentIntensity
         }),
         viewport: inferredViewport,
         interactive,
@@ -470,8 +938,9 @@ app.post("/api/prompt", async (c) => {
         y: baseY,
         linkedConversationId: conversationId,
         generationStatus: "generating",
-        generationLabel: "Generando…"
+        generationLabel: "Enviando…"
       });
+      clearPrototypeCancelled(created.id);
       suppressPrototypeWatcher(created.id, 400);
       broadcast({ type: "prototype:updated", prototype: created });
       targetPrototypes.push(created);
@@ -479,6 +948,38 @@ app.post("/api/prompt", async (c) => {
 
     if (targetPrototypes.length > 0) {
       broadcast({ type: "canvas:focus", prototypeId: targetPrototypes[0].id });
+      // Brief grace window so pressing "Detener" right after submit cancels with 0 tokens
+      const cancelledDuringGrace = await waitPromptGraceWindow(
+        targetPrototypes.map((tp) => tp.id),
+        PROMPT_GRACE_MS
+      );
+      if (cancelledDuringGrace) {
+        for (const tp of targetPrototypes) {
+          markPrototypeCancelled(tp.id, 120_000);
+          await store.deletePrototype(tp.id);
+          broadcast({ type: "prototype:deleted", prototypeId: tp.id });
+        }
+        return c.json(
+          {
+            dispatched: false,
+            cancelled: true,
+            abortedBeforeDispatch: true,
+            prototype: null,
+            prototypes: []
+          },
+          200
+        );
+      }
+      for (let i = 0; i < targetPrototypes.length; i++) {
+        const gen = await store.updatePrototype(targetPrototypes[i].id, {
+          generationLabel: "Generando…"
+        });
+        if (gen) {
+          targetPrototypes[i] = gen;
+          suppressPrototypeWatcher(gen.id, 400, "meta");
+          broadcast({ type: "prototype:updated", prototype: gen });
+        }
+      }
     }
   } else if (selectedPrototype) {
     const editing = await store.updatePrototype(selectedPrototype.id, {
@@ -486,7 +987,7 @@ app.post("/api/prompt", async (c) => {
       generationLabel: "Editando…"
     });
     if (editing) {
-      suppressPrototypeWatcher(editing.id, 400);
+      suppressPrototypeWatcher(editing.id, 400, "meta");
       broadcast({ type: "prototype:updated", prototype: editing });
     }
   }
@@ -506,7 +1007,11 @@ app.post("/api/prompt", async (c) => {
   );
 
   if (result.dispatched && curatedReferences.length > 0) {
-    void references.markUsed(curatedReferences.map((r) => r.id));
+    void references.markUsed(curatedReferences.map((r) => r.id)).then((usedIds) => {
+      if (usedIds.length > 0) {
+        void broadcastReferencesUpdate({ updatedIds: usedIds });
+      }
+    });
   }
 
   if (targetPrototypes.length > 0) {
@@ -526,18 +1031,28 @@ app.post("/api/prompt", async (c) => {
           });
           if (linked) {
             targetPrototypes[i] = linked;
-            suppressPrototypeWatcher(linked.id, 400);
+            suppressPrototypeWatcher(linked.id, 400, "meta");
             broadcast({ type: "prototype:updated", prototype: linked });
           }
         }
       }
     }
   } else if (selectedPrototype && !result.dispatched) {
+    clearOperationSafetyTimer(selectedPrototype.id);
     const reverted = await store.updatePrototype(selectedPrototype.id, {
       generationStatus: "ready",
       generationLabel: undefined
     });
-    if (reverted) broadcast({ type: "prototype:updated", prototype: reverted });
+    if (reverted) {
+      suppressPrototypeWatcher(reverted.id, 400, "meta");
+      broadcast({ type: "prototype:updated", prototype: reverted });
+    }
+  } else if (selectedPrototype && result.dispatched) {
+    armOperationSafetyTimer(
+      selectedPrototype.id,
+      120_000,
+      result.conversationId ?? conversationId ?? selectedPrototype.linkedConversationId
+    );
   }
 
   return c.json(
@@ -553,7 +1068,42 @@ app.post("/api/impeccable/run", async (c) => {
   if (!parsed.success) {
     return c.json({ error: parsed.error.flatten() }, 400);
   }
+  const targetProtoId = parsed.data.prototypeId ?? null;
+  const cmd = parsed.data.command;
+  const isReadOnlyCmd = cmd === "audit" || cmd === "critique" || cmd === "fix-slop";
+  if (targetProtoId) {
+    const label = isReadOnlyCmd ? `Auditando /${cmd}…` : `Impeccable /${cmd}…`;
+    const active = await store.updatePrototype(targetProtoId, {
+      generationStatus: "generating",
+      generationLabel: label
+    });
+    if (active) {
+      suppressPrototypeWatcher(targetProtoId, 400, "meta");
+      broadcast({ type: "prototype:updated", prototype: active });
+    }
+  }
+
   const result = await dispatcher.dispatchImpeccable(parsed.data);
+
+  if (targetProtoId) {
+    if (!result.dispatched) {
+      clearOperationSafetyTimer(targetProtoId);
+      const reverted = await store.updatePrototype(targetProtoId, {
+        generationStatus: "ready",
+        generationLabel: undefined
+      });
+      if (reverted) {
+        suppressPrototypeWatcher(targetProtoId, 400, "meta");
+        broadcast({ type: "prototype:updated", prototype: reverted });
+      }
+    } else {
+      armOperationSafetyTimer(
+        targetProtoId,
+        isReadOnlyCmd ? 45_000 : 120_000,
+        result.conversationId ?? parsed.data.conversationId ?? lastActiveConversationId
+      );
+    }
+  }
   return c.json(result, result.dispatched ? 200 : 409);
 });
 
@@ -567,6 +1117,7 @@ app.get("/api/references", async (c) => {
     rootDir: references.rootDir.replace(/\\/g, "/"),
     total: entries.length,
     useCuratedReferences: config.useCuratedReferences,
+    curatingReferenceIds: getCuratingReferenceIds(),
     references: entries
   });
 });
@@ -581,7 +1132,7 @@ app.patch("/api/references/config", async (c) => {
     useCuratedReferences:
       typeof body?.useCuratedReferences === "boolean" ? body.useCuratedReferences : undefined
   });
-  broadcast({ type: "references:updated", timestamp: Date.now() });
+  await broadcastReferencesUpdate();
   return c.json(next);
 });
 
@@ -610,7 +1161,7 @@ app.post("/api/references/save", async (c) => {
   }
   try {
     const entry = await references.saveFromExtraction(parsed.data);
-    broadcast({ type: "references:updated", timestamp: Date.now() });
+    await broadcastReferencesUpdate({ updatedIds: [entry.id] });
     return c.json({ ok: true, reference: entry }, 201);
   } catch (err) {
     return c.json(
@@ -628,7 +1179,7 @@ app.post("/api/references/save-full-page", async (c) => {
   }
   try {
     const entry = await references.saveFullPageFromExtraction(parsed.data);
-    broadcast({ type: "references:updated", timestamp: Date.now() });
+    await broadcastReferencesUpdate({ updatedIds: [entry.id] });
     return c.json({ ok: true, reference: entry }, 201);
   } catch (err) {
     return c.json(
@@ -646,7 +1197,7 @@ app.post("/api/references/upload", async (c) => {
   }
   try {
     const entry = await references.saveFromUpload(parsed.data);
-    broadcast({ type: "references:updated", timestamp: Date.now() });
+    await broadcastReferencesUpdate({ updatedIds: [entry.id] });
     return c.json({ ok: true, reference: entry }, 201);
   } catch (err) {
     return c.json(
@@ -672,7 +1223,7 @@ app.post("/api/references/from-prototype/:id", async (c) => {
       category: body?.category,
       tone: body?.tone
     });
-    broadcast({ type: "references:updated", timestamp: Date.now() });
+    await broadcastReferencesUpdate({ updatedIds: [entry.id] });
     return c.json({ ok: true, reference: entry }, 201);
   } catch (err) {
     return c.json(
@@ -691,7 +1242,8 @@ app.patch("/api/references/:id", async (c) => {
   }
   const updated = await references.updateReference(id, parsed.data);
   if (!updated) return c.json({ error: "Referencia no encontrada" }, 404);
-  broadcast({ type: "references:updated", timestamp: Date.now() });
+  clearReferenceCurating(id);
+  await broadcastReferencesUpdate({ updatedIds: [id] });
   return c.json({ ok: true, reference: updated });
 });
 
@@ -715,8 +1267,33 @@ app.post("/api/references/curate", async (c) => {
     typeof body?.conversationId === "string" && body.conversationId.trim()
       ? body.conversationId.trim()
       : lastActiveConversationId;
+
+  for (const entry of entries) {
+    armReferenceCurating(entry.id, convId);
+  }
+  await broadcastReferencesUpdate();
+
   const result = await dispatcher.dispatchCurateReferences(convId, entries);
-  return c.json(result, result.dispatched ? 200 : 409);
+  if (!result.dispatched) {
+    for (const entry of entries) {
+      clearReferenceCurating(entry.id);
+    }
+    await broadcastReferencesUpdate();
+  } else {
+    const resolvedConvId = result.conversationId ?? convId;
+    if (resolvedConvId) {
+      lastActiveConversationId = resolvedConvId;
+      for (const entry of entries) {
+        if (curatingReferences.has(entry.id)) {
+          armReferenceCurating(entry.id, resolvedConvId);
+        }
+      }
+    }
+  }
+  return c.json(
+    { ...result, curatingReferenceIds: getCuratingReferenceIds() },
+    result.dispatched ? 200 : 409
+  );
 });
 
 app.post("/api/prototypes/:id/verify-fidelity", async (c) => {
@@ -737,6 +1314,27 @@ app.post("/api/prototypes/:id/verify-fidelity", async (c) => {
       ? body.conversationId.trim()
       : proto.linkedConversationId ?? lastActiveConversationId;
 
+  const checkingProto = await store.updatePrototype(proto.id, {
+    generationStatus: "generating",
+    generationLabel: "Verificando fidelidad…"
+  });
+  if (checkingProto) {
+    suppressPrototypeWatcher(proto.id, 400, "meta");
+    broadcast({ type: "prototype:updated", prototype: checkingProto });
+  }
+
+  const clearFidelityState = async () => {
+    clearOperationSafetyTimer(proto.id);
+    const restored = await store.updatePrototype(proto.id, {
+      generationStatus: "ready",
+      generationLabel: undefined
+    });
+    if (restored) {
+      suppressPrototypeWatcher(proto.id, 400, "meta");
+      broadcast({ type: "prototype:updated", prototype: restored });
+    }
+  };
+
   try {
     await fs.promises.mkdir(store.capturesDir, { recursive: true });
     const shotPath = path.join(store.capturesDir, `fidelity-${proto.id}-${Date.now()}.jpg`);
@@ -751,8 +1349,94 @@ app.post("/api/prototypes/:id/verify-fidelity", async (c) => {
       fullPage: proto.interactive === false || refEntry.category === "full-page"
     });
     const result = await dispatcher.dispatchFidelityCheck(convId, proto, refEntry, shot.imagePath);
+    if (!result.dispatched) {
+      await clearFidelityState();
+    } else {
+      armOperationSafetyTimer(proto.id, 110_000, result.conversationId ?? convId);
+    }
     return c.json({ ...result, capturePath: shot.imagePath }, result.dispatched ? 200 : 409);
   } catch (err) {
+    await clearFidelityState();
+    return c.json(
+      { dispatched: false, reason: err instanceof Error ? err.message : String(err) },
+      500
+    );
+  }
+});
+
+app.post("/api/prototypes/:id/visual-review", async (c) => {
+  const protoId = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const proto = await store.getPrototype(protoId);
+  if (!proto) return c.json({ dispatched: false, reason: "Frame no encontrado" }, 404);
+
+  const parsedMode = VisualReviewModeSchema.safeParse(body?.mode);
+  const mode = parsedMode.success ? parsedMode.data : "fix";
+  const convId =
+    typeof body?.conversationId === "string" && body.conversationId.trim()
+      ? body.conversationId.trim()
+      : proto.linkedConversationId ?? lastActiveConversationId;
+
+  cancelledReviews.delete(proto.id);
+  const reviewingProto = await store.updatePrototype(proto.id, {
+    generationStatus: "generating",
+    generationLabel: "Revisando…"
+  });
+  if (reviewingProto) {
+    suppressPrototypeWatcher(proto.id, 400, "meta");
+    broadcast({ type: "prototype:updated", prototype: reviewingProto });
+  }
+
+  const clearReviewState = async () => {
+    clearOperationSafetyTimer(proto.id);
+    const restored = await store.updatePrototype(proto.id, {
+      generationStatus: "ready",
+      generationLabel: undefined
+    });
+    if (restored) {
+      suppressPrototypeWatcher(proto.id, 400, "meta");
+      broadcast({ type: "prototype:updated", prototype: restored });
+    }
+  };
+
+  try {
+    const multiDevice = body?.multiDevice !== false;
+    const report = await inspectLocalPreview({
+      url: `http://127.0.0.1:${port}/preview/${encodeURIComponent(proto.id)}/`,
+      outDir: store.capturesDir,
+      filePrefix: proto.id,
+      width: proto.width,
+      height: proto.height,
+      multiDevice,
+      viewportPreset: proto.viewport,
+      isCancelled: () => cancelledReviews.has(proto.id)
+    });
+
+    if (cancelledReviews.has(proto.id)) {
+      cancelledReviews.delete(proto.id);
+      await clearReviewState();
+      return c.json({ dispatched: false, cancelled: true, reason: "Revisión cancelada." }, 200);
+    }
+
+    const result = await dispatcher.dispatchVisualReview(convId, proto, report, mode);
+    if (!result.dispatched || mode === "report") {
+      await clearReviewState();
+    } else {
+      armOperationSafetyTimer(proto.id, 110_000, result.conversationId ?? convId);
+    }
+    return c.json(
+      {
+        ...result,
+        durationMs: report.durationMs,
+        testedViewports: report.testedViewports,
+        screenshotsCount: report.screenshots.length,
+        findingsCount: report.findings.length,
+        findings: report.findings
+      },
+      result.dispatched ? 200 : 409
+    );
+  } catch (err) {
+    await clearReviewState();
     return c.json(
       { dispatched: false, reason: err instanceof Error ? err.message : String(err) },
       500
@@ -819,9 +1503,10 @@ app.get("/api/references/:id/image", async (c) => {
           ? "image/gif"
           : "image/jpeg";
   const data = await fs.promises.readFile(imgPath);
+  const hasVersion = Boolean(c.req.query("v"));
   return c.body(data, 200, {
     "Content-Type": contentType,
-    "Cache-Control": "public, max-age=3600"
+    "Cache-Control": hasVersion ? "public, max-age=3600" : "no-cache"
   });
 });
 
@@ -829,7 +1514,8 @@ app.delete("/api/references/:id", async (c) => {
   const id = c.req.param("id");
   const ok = await references.deleteReference(id);
   if (!ok) return c.json({ error: "Referencia no encontrada" }, 404);
-  broadcast({ type: "references:updated", timestamp: Date.now() });
+  clearReferenceCurating(id);
+  await broadcastReferencesUpdate({ deletedIds: [id] });
   return c.json({ ok: true });
 });
 
@@ -846,17 +1532,10 @@ app.get("/api/events", async () => {
       };
       sseClients.add(sendFn);
 
-      const [prototypes, comments] = await Promise.all([
-        store.listPrototypes(),
-        store.listComments()
-      ]);
+      const fullState = await buildFullStatePayload();
       const sync: WsEvent = {
         type: "state:sync",
-        prototypes,
-        comments,
-        serverConversationId,
-        agentapiAvailable: dispatcher.isAgentApiAvailable(),
-        workspaceDir
+        ...fullState
       };
       sendFn(JSON.stringify(sync));
 
@@ -879,6 +1558,7 @@ app.get("/api/events", async () => {
     headers: {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache, no-transform",
+      "X-Accel-Buffering": "no",
       Connection: "keep-alive",
       "Access-Control-Allow-Origin": "*"
     }
@@ -886,7 +1566,7 @@ app.get("/api/events", async () => {
 });
 
 // Preview & local kit routes
-registerPreviewRoutes(app, store, bridgeDistPath);
+registerPreviewRoutes(app, store, bridgeDistPath, kitDistDir);
 
 // WebSocket fallback
 const wss = new WebSocketServer({ noServer: true });
@@ -895,17 +1575,10 @@ app.get(
   upgradeWebSocket(() => ({
     async onOpen(_evt, ws) {
       wsClients.add(ws);
-      const [prototypes, comments] = await Promise.all([
-        store.listPrototypes(),
-        store.listComments()
-      ]);
+      const fullState = await buildFullStatePayload();
       const sync: WsEvent = {
         type: "state:sync",
-        prototypes,
-        comments,
-        serverConversationId,
-        agentapiAvailable: dispatcher.isAgentApiAvailable(),
-        workspaceDir
+        ...fullState
       };
       ws.send(JSON.stringify(sync));
     },
@@ -936,9 +1609,10 @@ if (fs.existsSync(uiDistDir)) {
         : path.join(uiDistDir, "index.html");
     const ext = path.extname(target).toLowerCase();
     const content = await fs.promises.readFile(target);
+    const noCache = ext === ".html" || ext === ".js" || ext === ".css";
     return c.body(content, 200, {
       "Content-Type": mimeByExt[ext] || "application/octet-stream",
-      "Cache-Control": ext === ".html" ? "no-store" : "public, max-age=3600"
+      "Cache-Control": noCache ? "no-store" : "public, max-age=3600"
     });
   });
 }
@@ -948,8 +1622,14 @@ startPrototypeWatcher(store, broadcast, {
   getActiveConversationId: () => lastActiveConversationId
 });
 
-references.startWatcher(() => {
-  broadcast({ type: "references:updated", timestamp: Date.now() });
+references.startWatcher((change) => {
+  for (const id of [...change.updatedIds, ...change.deletedIds]) {
+    clearReferenceCurating(id);
+  }
+  void broadcastReferencesUpdate({
+    updatedIds: change.updatedIds,
+    deletedIds: change.deletedIds
+  });
 });
 
 const server = serve(
@@ -959,12 +1639,21 @@ const server = serve(
     hostname: "127.0.0.1"
   },
   (info) => {
+    const runtimePayload = JSON.stringify(
+      { port: info.port, pid: process.pid, startedAt: new Date().toISOString() },
+      null,
+      2
+    );
     const runtimeFile = path.join(store.canvasDir, "runtime.json");
     fs.mkdirSync(store.canvasDir, { recursive: true });
-    fs.writeFileSync(
-      runtimeFile,
-      JSON.stringify({ port: info.port, pid: process.pid, startedAt: new Date().toISOString() }, null, 2)
-    );
+    fs.writeFileSync(runtimeFile, runtimePayload);
+    try {
+      const globalDir = path.join(os.homedir(), ".riquex-canvas");
+      fs.mkdirSync(globalDir, { recursive: true });
+      fs.writeFileSync(path.join(globalDir, "runtime.json"), runtimePayload);
+    } catch {
+      // ignore global runtime mirror failures
+    }
     console.log(`[riquex-canvas] Ready on http://127.0.0.1:${info.port}`);
   }
 );

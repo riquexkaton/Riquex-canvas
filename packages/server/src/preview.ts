@@ -31,9 +31,68 @@ function safeJoin(root: string, rel: string): string | null {
   return full;
 }
 
-function enhancePrototypeHtml(html: string, id: string): string {
+function buildCanvasStaticSnippet(): string {
+  return `<style data-rq-static-preview="true">
+      html, body { overflow: hidden !important; scrollbar-width: none !important; }
+      * { scrollbar-width: none !important; }
+      *::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }
+      html.rq-canvas-frozen *:not([data-rq-bridge="true"]),
+      html.rq-canvas-frozen *::before,
+      html.rq-canvas-frozen *::after {
+        animation-play-state: paused !important;
+        transition-duration: 0s !important;
+      }
+    </style>
+    <script data-rq-static-preview="true">
+      (function () {
+        var frozen = false;
+        var nativeRaf = window.requestAnimationFrame ? window.requestAnimationFrame.bind(window) : null;
+        var nativeSetInterval = window.setInterval.bind(window);
+        if (nativeRaf) {
+          window.requestAnimationFrame = function (cb) {
+            if (frozen) return 0;
+            return nativeRaf(cb);
+          };
+        }
+        window.setInterval = function (fn, delay) {
+          var args = Array.prototype.slice.call(arguments, 2);
+          return nativeSetInterval(function () {
+            if (frozen) return;
+            if (typeof fn === "function") fn.apply(window, args);
+          }, delay);
+        };
+        function freezeNow() {
+          if (frozen) return;
+          frozen = true;
+          document.documentElement.classList.add("rq-canvas-frozen");
+          window.scrollTo(0, 0);
+          try {
+            var media = document.querySelectorAll("video, audio");
+            for (var i = 0; i < media.length; i++) media[i].pause();
+          } catch (e) {}
+        }
+        function scheduleFreeze() {
+          window.setTimeout(freezeNow, 420);
+        }
+        if (document.readyState === "complete") scheduleFreeze();
+        else window.addEventListener("load", scheduleFreeze, { once: true });
+        window.setTimeout(freezeNow, 2200);
+      })();
+    </script>`;
+}
+
+function enhancePrototypeHtml(html: string, id: string, isCanvasStatic = false): string {
   const isLoader = html.includes('data-rq-loader="true"');
   let out = html;
+
+  if (!isLoader && isCanvasStatic) {
+    const staticSnippet = `\n    ${buildCanvasStaticSnippet()}\n`;
+    if (/<head[^>]*>/i.test(out)) {
+      out = out.replace(/<head[^>]*>/i, (m) => `${m}${staticSnippet}`);
+    } else {
+      out = `${staticSnippet}${out}`;
+    }
+  }
 
   if (!isLoader) {
     const headScripts: string[] = [];
@@ -73,9 +132,13 @@ function enhancePrototypeHtml(html: string, id: string): string {
 export function registerPreviewRoutes(
   app: Hono,
   store: CanvasStore,
-  bridgeDistPath: string
+  bridgeDistPath: string,
+  kitDistDirOverride?: string
 ): void {
-  const kitDistDir = path.resolve(path.dirname(bridgeDistPath), "..", "..", "prototype-kit", "dist");
+  const kitDistDir =
+    kitDistDirOverride ||
+    process.env.RIQUEX_KIT_DIST ||
+    path.resolve(path.dirname(bridgeDistPath), "..", "..", "prototype-kit", "dist");
 
   // Serve lightweight local browser assets (Tailwind v4, Lucide, Chart.js)
   app.get("/kit/*", async (c) => {
@@ -151,7 +214,8 @@ async function servePrototypeAsset(
 
     if (ext === ".html" || ext === ".htm") {
       const rawHtml = await fs.readFile(filePath, "utf-8");
-      const enhanced = enhancePrototypeHtml(rawHtml, id);
+      const isCanvasStatic = c.req.query("rq_static") === "1";
+      const enhanced = enhancePrototypeHtml(rawHtml, id, isCanvasStatic);
       return c.body(enhanced, 200, {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store"
