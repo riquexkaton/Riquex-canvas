@@ -136,7 +136,7 @@ const npmPkg = {
     "Instalador de Riquex Canvas Design — canvas infinito HTML + Tailwind v4 + Lucide + Chart.js para Google Antigravity.",
   type: "module",
   bin: {
-    "riquex-canvas": "./bin/cli.mjs"
+    "riquex-canvas": "bin/cli.mjs"
   },
   files: ["bin/", "plugin/", "README.md", "LICENSE"],
   engines: {
@@ -148,7 +148,7 @@ const npmPkg = {
   homepage: "https://github.com/riquexkaton/Riquex-canvas",
   repository: {
     type: "git",
-    url: "https://github.com/riquexkaton/Riquex-canvas.git"
+    url: "git+https://github.com/riquexkaton/Riquex-canvas.git"
   }
 };
 fs.writeFileSync(path.join(outRoot, "package.json"), JSON.stringify(npmPkg, null, 2) + "\n");
