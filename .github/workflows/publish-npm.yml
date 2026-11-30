@@ -60,11 +60,13 @@ jobs:
       - name: Publish to npm (Trusted Publishing OIDC)
         if: steps.check.outputs.already_published == 'false'
         working-directory: dist/npm-package
+        env:
+          NPM_CONFIG_PROVENANCE: "false"
         run: |
           VERSION="${{ steps.check.outputs.version }}"
           if [[ "$VERSION" == *"-beta"* || "$VERSION" == *"-alpha"* || "$VERSION" == *"-rc"* ]]; then
-            npm publish --provenance --access public --tag beta
+            npm publish --provenance=false --access public --tag beta
             npm dist-tag add "riquex-canvas@${VERSION}" latest || true
           else
-            npm publish --provenance --access public
+            npm publish --provenance=false --access public
           fi
