@@ -24,6 +24,7 @@ import {
 } from "@riquex/shared";
 import { buildSkeletonHtml, CanvasStore } from "./store.js";
 import { AntigravityDispatcher } from "./dispatcher.js";
+import { BrainBridge } from "./brainBridge.js";
 import { ReferenceLibraryRegistry } from "./references.js";
 import { captureLocalPreviewScreenshot, detectInstalledBrowser, inspectLocalPreview } from "./urlExtractor.js";
 import { registerPreviewRoutes } from "./preview.js";
@@ -164,6 +165,7 @@ function armReferenceCurating(
       }
       if (runState === "RUN_STATE_IDLE" && (sawRunning || elapsed >= 6500)) {
         if (clearReferenceCurating(referenceId)) {
+          await brainBridge.syncConversation(conversationId);
           await references.syncFromDisk([referenceId]);
           await broadcastReferencesUpdate({ updatedIds: [referenceId] });
         }
@@ -174,6 +176,9 @@ function armReferenceCurating(
 
   const safetyTimer = setTimeout(async () => {
     if (clearReferenceCurating(referenceId)) {
+      if (conversationId) {
+        await brainBridge.syncConversation(conversationId);
+      }
       await references.syncFromDisk([referenceId]);
       await broadcastReferencesUpdate({ updatedIds: [referenceId] });
     }
@@ -347,10 +352,44 @@ function broadcast(event: WsEvent) {
   }
 }
 
-const dispatcher = new AntigravityDispatcher(store, (comment) => {
-  suppressCommentsWatcher();
-  broadcast({ type: "comment:updated", comment });
+const brainBridge = new BrainBridge(store, references, {
+  onFrameSynced: async ({ conversationId, prototypeId, relFile, stagedPath }) => {
+    lastActiveConversationId = conversationId;
+    const canonicalTarget = path.join(store.prototypeDir(prototypeId), ...relFile.split("/"));
+    const isNewProto = !fs.existsSync(store.prototypeMetaPath(prototypeId));
+    await fs.promises.mkdir(path.dirname(canonicalTarget), { recursive: true });
+    await fs.promises.copyFile(stagedPath, canonicalTarget);
+
+    if (isNewProto && relFile === "index.html") {
+      const meta = await store.getPrototype(prototypeId, conversationId);
+      if (meta) {
+        broadcast({ type: "prototype:updated", prototype: meta });
+        broadcast({ type: "canvas:focus", prototypeId });
+      }
+    }
+  },
+  onCurateMetaSynced: async ({ referenceId, stagedMetaPath }) => {
+    const canonicalMetaPath = path.join(references.itemsDir, referenceId, "meta.json");
+    if (!fs.existsSync(canonicalMetaPath)) return;
+    await fs.promises.copyFile(stagedMetaPath, canonicalMetaPath);
+    clearReferenceCurating(referenceId);
+    await references.syncFromDisk([referenceId]);
+    await broadcastReferencesUpdate({ updatedIds: [referenceId] });
+  }
 });
+
+if (serverConversationId) {
+  void brainBridge.watchConversation(serverConversationId);
+}
+
+const dispatcher = new AntigravityDispatcher(
+  store,
+  (comment) => {
+    suppressCommentsWatcher();
+    broadcast({ type: "comment:updated", comment });
+  },
+  brainBridge
+);
 
 const app = new Hono();
 
@@ -399,7 +438,7 @@ app.post("/_sidecar/get-conversation-metadata", (c) => c.json({ ok: true }));
 app.get("/api/health", (c) =>
   c.json({
     ok: true,
-    version: "0.2.0-beta.1",
+    version: "0.2.0-beta.2",
     workspaceDir,
     port,
     serverConversationId,
@@ -425,7 +464,7 @@ app.get("/api/diagnostics", async (c) => {
   }
   return c.json({
     ok: true,
-    version: "0.2.0-beta.1",
+    version: "0.2.0-beta.2",
     platform: process.platform,
     arch: process.arch,
     nodeVersion: process.version,
@@ -443,6 +482,11 @@ app.get("/api/diagnostics", async (c) => {
 });
 
 app.get("/api/state", async (c) => {
+  const convId = c.req.query("conversationId")?.trim() || null;
+  if (convId) {
+    lastActiveConversationId = convId;
+    await brainBridge.watchConversation(convId);
+  }
   return c.json(await buildFullStatePayload());
 });
 
@@ -478,6 +522,9 @@ app.post("/api/prototypes", async (c) => {
     lastActiveConversationId = parsed.data.linkedConversationId;
   }
   const proto = await store.createPrototype(parsed.data);
+  if (proto.linkedConversationId) {
+    void brainBridge.stagePrototype(proto.linkedConversationId, proto.id).catch(() => {});
+  }
   clearPrototypeCancelled(proto.id);
   suppressPrototypeWatcher(proto.id, 400);
   broadcast({ type: "prototype:updated", prototype: proto });
@@ -528,6 +575,9 @@ app.put("/api/prototypes/:id/html", async (c) => {
   if (!html.trim()) return c.json({ error: "html requerido" }, 400);
   const updated = await store.updatePrototypeHtml(id, html);
   if (!updated) return c.json({ error: "Not found" }, 404);
+  if (updated.linkedConversationId) {
+    void brainBridge.stagePrototype(updated.linkedConversationId, updated.id).catch(() => {});
+  }
   suppressPrototypeWatcher(id, 500);
   broadcast({ type: "prototype:updated", prototype: updated });
   broadcast({
@@ -545,6 +595,9 @@ app.post("/api/prototypes/:id/duplicate", async (c) => {
   const title = typeof body?.title === "string" ? body.title.trim() : undefined;
   const created = await store.duplicatePrototype(id, title || undefined);
   if (!created) return c.json({ error: "Not found" }, 404);
+  if (created.linkedConversationId) {
+    void brainBridge.stagePrototype(created.linkedConversationId, created.id).catch(() => {});
+  }
   suppressPrototypeWatcher(created.id, 400);
   broadcast({ type: "prototype:updated", prototype: created });
   broadcast({ type: "canvas:focus", prototypeId: created.id });
@@ -622,6 +675,11 @@ app.post("/api/hooks/agent-stop", async (c) => {
       : null;
   const reason = typeof body?.terminationReason === "string" ? body.terminationReason : "NO_TOOL_CALL";
   const isAbortReason = reason === "USER_CANCELED" || reason === "ERROR";
+
+  if (convId) {
+    lastActiveConversationId = convId;
+    await brainBridge.syncConversation(convId);
+  }
 
   const protos = await store.listPrototypes();
   let clearedCount = 0;
@@ -1520,7 +1578,12 @@ app.delete("/api/references/:id", async (c) => {
 });
 
 // Realtime SSE stream
-app.get("/api/events", async () => {
+app.get("/api/events", async (c) => {
+  const convId = c.req.query("conversationId")?.trim() || null;
+  if (convId) {
+    lastActiveConversationId = convId;
+    void brainBridge.watchConversation(convId);
+  }
   const encoder = new TextEncoder();
   let sendFn: ((payload: string) => void) | null = null;
   let heartbeat: NodeJS.Timeout | null = null;

@@ -63,7 +63,7 @@ const pluginManifest = JSON.parse(
 const serverPkg = JSON.parse(
   fs.readFileSync(path.join(repoRoot, "packages", "server", "package.json"), "utf-8")
 );
-const version = pluginManifest.version || "0.2.0-beta.1";
+const version = pluginManifest.version || "0.2.0-beta.2";
 
 console.log(`[pack] Building self-contained Riquex Canvas plugin v${version}...`);
 

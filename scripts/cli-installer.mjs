@@ -17,9 +17,9 @@ const dataDir = path.join(home, ".riquex-canvas");
 function readPkgVersion() {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(pkgRoot, "package.json"), "utf-8"));
-    return pkg.version || "0.2.0-beta.1";
+    return pkg.version || "0.2.0-beta.2";
   } catch {
-    return "0.2.0-beta.1";
+    return "0.2.0-beta.2";
   }
 }
 
@@ -50,6 +50,35 @@ function copyDir(src, dst) {
     if (entry.isDirectory()) copyDir(s, d);
     else if (entry.isFile()) fs.copyFileSync(s, d);
   }
+}
+
+function cleanTargetPreservingNodeModules(targetDir) {
+  if (!fs.existsSync(targetDir)) return;
+  const preserveRel = path.join("sidecars", "canvas", "node_modules");
+  const preserveAbs = path.resolve(targetDir, preserveRel);
+
+  function removeTreeExcept(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.resolve(dir, entry.name);
+      if (full === preserveAbs) continue;
+      if (entry.isDirectory() && preserveAbs.startsWith(full + path.sep)) {
+        removeTreeExcept(full);
+        continue;
+      }
+      try {
+        fs.rmSync(full, { recursive: true, force: true, maxRetries: 4, retryDelay: 180 });
+      } catch (err) {
+        const code = err && typeof err === "object" ? err.code : "";
+        if (code === "EBUSY" || code === "EPERM" || code === "EACCES") {
+          // Will overwrite files in place during copyDir
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
+  removeTreeExcept(targetDir);
 }
 
 function detectBrowser() {
@@ -198,31 +227,44 @@ function runInstall(opts, version) {
     process.exit(1);
   }
 
-  // Clean previous installation cleanly before copying
-  if (fs.existsSync(opts.targetDir)) {
-    fs.rmSync(opts.targetDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 150 });
+  // Clean previous installation cleanly (preserving sidecar node_modules and handling locked files)
+  try {
+    cleanTargetPreservingNodeModules(opts.targetDir);
+    copyDir(bundledPluginDir, opts.targetDir);
+  } catch (err) {
+    const code = err && typeof err === "object" ? err.code : "";
+    if (code === "EBUSY" || code === "EPERM" || code === "EACCES") {
+      console.error(`✗ No se pudo actualizar ${opts.targetDir} (${code}).`);
+      console.error("  Cierra Antigravity un momento (o desactiva Riquex Canvas en Customizations) y vuelve a ejecutar el comando.");
+      process.exit(1);
+    }
+    throw err;
   }
-  copyDir(bundledPluginDir, opts.targetDir);
   fs.mkdirSync(dataDir, { recursive: true });
   console.log(`✓ Plugin instalado en: ${opts.targetDir}`);
 
   // Install playwright-core (tiny, no browser binaries downloaded)
   if (!opts.skipPlaywright) {
     const sidecarDir = path.join(opts.targetDir, "sidecars", "canvas");
-    console.log("… Configurando soporte de extracción de URLs (playwright-core)...");
-    const npmRes = spawnSync(
-      "npm",
-      ["install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"],
-      {
-        cwd: sidecarDir,
-        stdio: "pipe",
-        shell: process.platform === "win32"
-      }
-    );
-    if (npmRes.status === 0) {
-      console.log("✓ playwright-core listo");
+    const existingPw = path.join(sidecarDir, "node_modules", "playwright-core", "package.json");
+    if (fs.existsSync(existingPw)) {
+      console.log("✓ playwright-core ya instalado");
     } else {
-      console.warn("⚠ No se pudo instalar playwright-core (el canvas principal funcionará igual).");
+      console.log("… Configurando soporte de extracción de URLs (playwright-core)...");
+      const npmRes = spawnSync(
+        "npm",
+        ["install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"],
+        {
+          cwd: sidecarDir,
+          stdio: "pipe",
+          shell: process.platform === "win32"
+        }
+      );
+      if (npmRes.status === 0) {
+        console.log("✓ playwright-core listo");
+      } else {
+        console.warn("⚠ No se pudo instalar playwright-core (el canvas principal funcionará igual).");
+      }
     }
   }
 

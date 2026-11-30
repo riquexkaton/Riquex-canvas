@@ -15,6 +15,7 @@ import {
   VisualReviewReport
 } from "@riquex/shared";
 import { CanvasStore } from "./store.js";
+import type { BrainBridge } from "./brainBridge.js";
 
 const __dispDirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -163,10 +164,16 @@ export class AntigravityDispatcher {
   private queues = new Map<string, Promise<void>>();
   private store: CanvasStore;
   private onCommentChanged: (comment: CanvasComment) => void;
+  private bridge?: BrainBridge;
 
-  constructor(store: CanvasStore, onCommentChanged: (comment: CanvasComment) => void) {
+  constructor(
+    store: CanvasStore,
+    onCommentChanged: (comment: CanvasComment) => void,
+    bridge?: BrainBridge
+  ) {
     this.store = store;
     this.onCommentChanged = onCommentChanged;
+    this.bridge = bridge;
   }
 
   isAgentApiAvailable(): boolean {
@@ -249,16 +256,22 @@ export class AntigravityDispatcher {
     return lines.join("\n");
   }
 
-  private buildCommentsPrompt(comments: CanvasComment[], prototype: PrototypeMeta | null): string {
-    const filePath = prototype
-      ? this.store.prototypeHtmlPath(prototype.id).replace(/\\/g, "/")
-      : null;
+  private buildCommentsPrompt(
+    comments: CanvasComment[],
+    prototype: PrototypeMeta | null,
+    stagedFilePath?: string | null,
+    stagedFramesDir?: string | null
+  ): string {
+    const filePath =
+      stagedFilePath ??
+      (prototype ? this.store.prototypeHtmlPath(prototype.id).replace(/\\/g, "/") : null);
+    const framesDir = stagedFramesDir ?? this.store.prototypesDir.replace(/\\/g, "/");
 
     const lines: string[] = [
       `[Riquex Canvas — ${comments.length > 1 ? `Lote de ${comments.length} comentarios` : "Comentario"}]`,
       filePath
         ? `Archivo: ${filePath} (frame "${prototype!.title}", ${prototype!.viewport} ${prototype!.width}x${prototype!.height})`
-        : `Directorio de frames: ${this.store.prototypesDir.replace(/\\/g, "/")}`,
+        : `Directorio de frames: ${framesDir}`,
       ``,
       ...comments.map((c, idx) =>
         this.formatCommentEntry(c, comments.length > 1 ? idx : undefined)
@@ -355,7 +368,23 @@ export class AntigravityDispatcher {
         }
         if (latestList.length === 0) return;
 
-        const prompt = this.buildCommentsPrompt(latestList, prototype);
+        let stagedFilePath: string | null = null;
+        let stagedFramesDir: string | null = null;
+        if (this.bridge?.isValidConversationId(targetConversationId)) {
+          if (prototype) {
+            stagedFilePath = await this.bridge.stagePrototype(targetConversationId, prototype.id);
+          } else {
+            await this.bridge.watchConversation(targetConversationId);
+            stagedFramesDir = this.bridge.framesDir(targetConversationId).replace(/\\/g, "/");
+          }
+        }
+
+        const prompt = this.buildCommentsPrompt(
+          latestList,
+          prototype,
+          stagedFilePath,
+          stagedFramesDir
+        );
         const title = prototype ? `Canvas: ${prototype.title}` : `Canvas: Comentario`;
 
         try {
@@ -419,17 +448,102 @@ export class AntigravityDispatcher {
     const selectedProto = options?.selectedPrototype ?? null;
     const sourceProto = options?.sourcePrototype ?? null;
     const activeProto = targetProto ?? selectedProto;
-    const attachments = options?.attachments ?? [];
-    const curatedReferences = options?.curatedReferences ?? [];
+    const rawAttachments = options?.attachments ?? [];
+    const rawCuratedReferences = options?.curatedReferences ?? [];
     const referenceMode: ReferenceMode = options?.referenceMode ?? "inspire";
     const hasFaithfulFullPage =
-      referenceMode === "faithful" && curatedReferences.some((r) => r.category === "full-page");
-    const filePath = activeProto
-      ? this.store.prototypeHtmlPath(activeProto.id).replace(/\\/g, "/")
-      : null;
-    const sourceFilePath = sourceProto
-      ? this.store.prototypeHtmlPath(sourceProto.id).replace(/\\/g, "/")
-      : null;
+      referenceMode === "faithful" && rawCuratedReferences.some((r) => r.category === "full-page");
+
+    const useBridge = Boolean(
+      this.bridge && conversationId && this.bridge.isValidConversationId(conversationId)
+    );
+    const useNewConvScratchHint = Boolean(this.bridge && startingNewConversation);
+
+    const stagedTargetPaths = new Map<string, string>();
+    if (useBridge && this.bridge && conversationId) {
+      for (const tp of targets) {
+        stagedTargetPaths.set(tp.id, await this.bridge.stagePrototype(conversationId, tp.id));
+      }
+    }
+
+    const attachments =
+      useBridge && this.bridge && conversationId
+        ? await Promise.all(
+            rawAttachments.map(async (a) => ({
+              ...a,
+              filePath: await this.bridge!.stageAttachmentFile(conversationId, a.filePath)
+            }))
+          )
+        : useNewConvScratchHint
+          ? rawAttachments.map((a) => ({
+              ...a,
+              filePath: `<Artifact Directory Path>/scratch/riquex-canvas/attachments/${path.basename(a.filePath)}`
+            }))
+          : rawAttachments;
+
+    const curatedReferences =
+      useBridge && this.bridge && conversationId
+        ? await Promise.all(
+            rawCuratedReferences.map((r) =>
+              this.bridge!.stageCuratedReferenceMatch(conversationId, r)
+            )
+          )
+        : useNewConvScratchHint
+          ? rawCuratedReferences.map((r) => ({
+              ...r,
+              desktopImagePath: `<Artifact Directory Path>/scratch/riquex-canvas/refs/${r.id}/desktop${path.extname(r.desktopImagePath) || ".png"}`,
+              sectionImagePaths: (r.sectionImagePaths ?? [])
+                .slice(0, 6)
+                .map(
+                  (s) =>
+                    `<Artifact Directory Path>/scratch/riquex-canvas/refs/${r.id}/sections/${path.basename(s)}`
+                ),
+              designTokensPath: r.designTokensPath
+                ? `<Artifact Directory Path>/scratch/riquex-canvas/refs/${r.id}/${path.basename(r.designTokensPath)}`
+                : undefined,
+              skeletonHtmlPath: r.skeletonHtmlPath
+                ? `<Artifact Directory Path>/scratch/riquex-canvas/refs/${r.id}/${path.basename(r.skeletonHtmlPath)}`
+                : undefined
+            }))
+          : rawCuratedReferences;
+
+    const resolveTargetPath = (tp: PrototypeMeta): string => {
+      if (stagedTargetPaths.has(tp.id)) return stagedTargetPaths.get(tp.id)!;
+      if (useNewConvScratchHint) {
+        return `<Artifact Directory Path>/scratch/riquex-canvas/frames/${tp.id}/index.html`;
+      }
+      return this.store.prototypeHtmlPath(tp.id).replace(/\\/g, "/");
+    };
+
+    let filePath: string | null = null;
+    if (activeProto) {
+      if (stagedTargetPaths.has(activeProto.id)) {
+        filePath = stagedTargetPaths.get(activeProto.id)!;
+      } else if (useBridge && this.bridge && conversationId) {
+        filePath = await this.bridge.stagePrototype(conversationId, activeProto.id);
+      } else if (useNewConvScratchHint) {
+        filePath = `<Artifact Directory Path>/scratch/riquex-canvas/frames/${activeProto.id}/index.html`;
+      } else {
+        filePath = this.store.prototypeHtmlPath(activeProto.id).replace(/\\/g, "/");
+      }
+    }
+
+    let sourceFilePath: string | null = null;
+    if (sourceProto) {
+      sourceFilePath =
+        useBridge && this.bridge && conversationId
+          ? await this.bridge.stagePrototype(conversationId, sourceProto.id)
+          : useNewConvScratchHint
+            ? `<Artifact Directory Path>/scratch/riquex-canvas/frames/${sourceProto.id}/index.html`
+            : this.store.prototypeHtmlPath(sourceProto.id).replace(/\\/g, "/");
+    }
+
+    const fallbackFramesDir =
+      useBridge && this.bridge && conversationId
+        ? this.bridge.framesDir(conversationId).replace(/\\/g, "/")
+        : useNewConvScratchHint
+          ? `<Artifact Directory Path>/scratch/riquex-canvas/frames`
+          : this.store.prototypesDir.replace(/\\/g, "/");
 
     const isMulti = targets.length > 1;
     const headerLabel = isMulti
@@ -440,12 +554,17 @@ export class AntigravityDispatcher {
 
     const lines: string[] = [
       `[Riquex Canvas — ${headerLabel}]`,
+      ...(useNewConvScratchHint
+        ? [
+            `Nota de ruta: sustituye \`<Artifact Directory Path>\` por tu ruta real de \`Artifact Directory Path\` en \`<user_information>\` (así escribes dentro de tu directorio scratch sin pedir permisos).`
+          ]
+        : []),
       ...(isMulti
         ? [
             `Frames con loader activo en el canvas (${targets.length}):`,
             ...targets.map(
               (tp, idx) =>
-                `${idx + 1}. ${this.store.prototypeHtmlPath(tp.id).replace(/\\/g, "/")} (${tp.viewport} ${tp.width}x${tp.height} · ${
+                `${idx + 1}. ${resolveTargetPath(tp)} (${tp.viewport} ${tp.width}x${tp.height} · ${
                   tp.interactive === false ? "Estático" : "Interactivo"
                 })`
             )
@@ -457,7 +576,7 @@ export class AntigravityDispatcher {
                 activeProto.interactive === false ? "Estático (página completa visible)" : "Interactivo"
               }`
             ]
-          : [`Directorio: ${this.store.prototypesDir.replace(/\\/g, "/")}`]),
+          : [`Directorio: ${fallbackFramesDir}`]),
       ...(sourceProto && sourceFilePath
         ? [
             `Frame base de referencia (NO lo modifiques, léelo con read_file): ${sourceFilePath} ("${sourceProto.title}")`
@@ -474,7 +593,7 @@ export class AntigravityDispatcher {
       ...formatCuratedReferencesBlock(curatedReferences, referenceMode),
       ``,
       isMulti
-        ? `Genera los ${targets.length} frames en paralelo (lanza un subagente \`self\` por cada frame en paralelo con \`invoke_subagent\`, o escribe todos los HTML en paralelo con \`write_file\`, Overwrite: true). Cada archivo es un HTML autocontenido (Tailwind v4 + Lucide + Chart.js locales inyectados automáticamente); cada loader del canvas desaparecerá al guardarse su archivo.`
+        ? `Genera los ${targets.length} frames en paralelo en un mismo turno llamando múltiples \`write_file\` (Overwrite: true) en paralelo directamente desde esta conversación (NO delegues a subagentes \`self\` para evitar bloqueos de permisos en otro \`conversationId\`). Cada archivo es un HTML autocontenido (Tailwind v4 + Lucide + Chart.js locales inyectados automáticamente); cada loader del canvas desaparecerá al guardarse su archivo.`
         : targetProto && filePath
           ? `Escribe un único HTML autocontenido (Tailwind v4, \`<i data-lucide="...">\` para iconos y \`Chart.js\` si lleva gráficas; el canvas inyecta esos scripts locales automáticamente) en \`${filePath}\` usando \`write_file\` (Overwrite: true).${
               targetProto.interactive === false
@@ -487,7 +606,7 @@ export class AntigravityDispatcher {
             }`
           : filePath
             ? `Aplica los cambios solicitados en \`${filePath}\` usando \`edit_file\` (o \`write_file\` solo si es un rediseño completo). El canvas recarga automáticamente al guardar.`
-            : `Guarda el diseño en \`${this.store.prototypesDir.replace(/\\/g, "/")}/<slug>/index.html\` con \`write_file\`.`
+            : `Guarda el diseño en \`${fallbackFramesDir}/<slug>/index.html\` con \`write_file\`.`
     ];
 
     const title = activeProto ? `Canvas: ${activeProto.title}` : "Riquex Canvas";
@@ -500,6 +619,19 @@ export class AntigravityDispatcher {
           lines.join("\n")
         ]);
         const newConvId = extractConversationId(stdout);
+        if (newConvId && this.bridge) {
+          void (async () => {
+            await this.bridge!.watchConversation(newConvId);
+            await Promise.all([
+              ...targets.map((tp) => this.bridge!.stagePrototype(newConvId, tp.id)),
+              ...(sourceProto ? [this.bridge!.stagePrototype(newConvId, sourceProto.id)] : []),
+              ...rawAttachments.map((a) => this.bridge!.stageAttachmentFile(newConvId, a.filePath)),
+              ...rawCuratedReferences.map((r) =>
+                this.bridge!.stageCuratedReferenceMatch(newConvId, r)
+              )
+            ]);
+          })().catch(() => {});
+        }
         return {
           dispatched: true,
           conversationId: newConvId ?? undefined,
@@ -537,14 +669,41 @@ export class AntigravityDispatcher {
       };
     }
 
-    const skillRoot = resolveImpeccableRoot();
+    const rawSkillRoot = resolveImpeccableRoot();
     const cmdInfo =
       IMPECCABLE_COMMANDS.find((c) => c.id === input.command) || IMPECCABLE_COMMANDS[0];
-    const refPath = `${skillRoot}/reference/${cmdInfo.referenceFile}`;
-    const skillMdPath = `${skillRoot}/SKILL.md`;
-    const filePath = prototype
+    const useBridge = Boolean(this.bridge?.isValidConversationId(targetConversationId));
+
+    let skillRoot = rawSkillRoot;
+    let skillMdPath = `${rawSkillRoot}/SKILL.md`;
+    let refPath = `${rawSkillRoot}/reference/${cmdInfo.referenceFile}`;
+    let craftFloorPath = `${rawSkillRoot}/reference/craft-floor.md`;
+    let filePath = prototype
       ? this.store.prototypeHtmlPath(prototype.id).replace(/\\/g, "/")
       : null;
+    let framesDir = this.store.prototypesDir.replace(/\\/g, "/");
+
+    if (useBridge && this.bridge) {
+      const filesToStage = ["SKILL.md", `reference/${cmdInfo.referenceFile}`];
+      if (input.command === "fix-slop") {
+        filesToStage.push("reference/craft-floor.md");
+      }
+      const stagedSkill = await this.bridge.stageImpeccableFiles(
+        targetConversationId,
+        rawSkillRoot,
+        filesToStage
+      );
+      skillRoot = stagedSkill.skillRoot;
+      skillMdPath = stagedSkill.files["SKILL.md"] ?? skillMdPath;
+      refPath = stagedSkill.files[`reference/${cmdInfo.referenceFile}`] ?? refPath;
+      craftFloorPath = stagedSkill.files["reference/craft-floor.md"] ?? craftFloorPath;
+      if (prototype) {
+        filePath = await this.bridge.stagePrototype(targetConversationId, prototype.id);
+      } else {
+        await this.bridge.watchConversation(targetConversationId);
+      }
+      framesDir = this.bridge.framesDir(targetConversationId).replace(/\\/g, "/");
+    }
 
     const lines: string[] = [
       `[Riquex Canvas — Impeccable /${input.command}]`,
@@ -554,7 +713,7 @@ export class AntigravityDispatcher {
         ? [
             `Archivo: ${filePath} (frame "${prototype.title}", ${prototype.viewport} ${prototype.width}x${prototype.height})`
           ]
-        : [`Directorio de frames: ${this.store.prototypesDir.replace(/\\/g, "/")}`]),
+        : [`Directorio de frames: ${framesDir}`]),
       ...(input.dom
         ? [
             `Elemento DOM objetivo: <${input.dom.tagName}> | selector: \`${input.dom.selector}\``,
@@ -563,13 +722,13 @@ export class AntigravityDispatcher {
         : []),
       ...(input.customPrompt?.trim() ? [``, `Nota del usuario: ${input.customPrompt.trim()}`] : []),
       ``,
-      `1. Lee \`${skillMdPath}\` y \`${refPath}\`${input.command === "fix-slop" ? ` (y \`${skillRoot}/reference/craft-floor.md\`)` : ""} en paralelo.`,
+      `1. Lee \`${skillMdPath}\` y \`${refPath}\`${input.command === "fix-slop" ? ` (y \`${craftFloorPath}\`)` : ""} en paralelo.`,
       input.command === "fix-slop"
         ? `2. Inspecciona \`${filePath ?? "el frame"}\` específicamente para **detectar tendencias de AI Slop** (clichés visuales de IA, gradientes/glows genéricos, tarjetas repetitivas, tipografía sin carácter, copy de relleno o baja artesanía) y responde con un diagnóstico estructurado + veredicto sin modificar el código todavía.`
         : input.command === "audit" || input.command === "critique"
           ? `2. Inspecciona \`${filePath ?? "el frame"}\` y responde con el reporte estructurado de Impeccable sin modificar el código todavía.`
           : input.command === "variants" && prototype
-            ? `2. Crea 3 variantes distintas en \`${this.store.prototypesDir.replace(/\\/g, "/")}/${prototype.id}-v1/index.html\`, \`-v2/index.html\` y \`-v3/index.html\` con \`write_file\` (el canvas las detectará automáticamente).`
+            ? `2. Crea 3 variantes distintas en \`${framesDir}/${prototype.id}-v1/index.html\`, \`-v2/index.html\` y \`-v3/index.html\` con \`write_file\` (el canvas las detectará automáticamente).`
             : `2. Aplica \`/impeccable ${input.command}\` directamente sobre \`${filePath ?? "el frame"}\` con \`edit_file\` (el canvas recargará en vivo al guardar).`
     ];
 
@@ -605,24 +764,73 @@ export class AntigravityDispatcher {
       return { dispatched: false, reason: "agentapi no está disponible para curar con IA." };
     }
 
-    const lines: string[] = [
-      `[Riquex Canvas — Curar Referencias (${entries.length})]`,
-      `Analiza visualmente cada captura con \`read_file\` en paralelo como director de arte y actualiza su \`meta.json\` con \`edit_file\`.`,
-      `Al guardar \`meta.json\`, el Canvas regenera automáticamente \`notes.md\`, \`index.json\` y actualiza la UI.`,
-      ``,
-      ...entries.flatMap((entry, idx) => {
-        const metaPath = entry.notesFile.replace(/notes\.md$/i, "meta.json");
+    const useBridge = Boolean(
+      this.bridge && conversationId && this.bridge.isValidConversationId(conversationId)
+    );
+    const useNewConvScratchHint = Boolean(this.bridge && startingNew);
+
+    const entryBlocks = await Promise.all(
+      entries.map(async (entry, idx) => {
+        if (useBridge && this.bridge && conversationId) {
+          const staged = await this.bridge.stageCurateReference(conversationId, entry);
+          const secImgs = staged.sectionImagePaths.slice(0, 4);
+          return [
+            `${idx + 1}. **${entry.title}** (id: \`${entry.id}\`)`,
+            `   - Captura principal (read_file): ${staged.desktopImagePath}`,
+            ...(secImgs.length > 0 ? [`   - Bandas Retina (read_file): ${secImgs.join(" | ")}`] : []),
+            ...(staged.designTokensPath ? [`   - Tokens: ${staged.designTokensPath}`] : []),
+            `   - Archivo a editar (edit_file): ${staged.metaPath}`
+          ];
+        }
+
+        const canonicalMetaPath = entry.notesFile.replace(/notes\.md$/i, "meta.json");
         const secImgs = (entry.sectionImagePaths ?? []).slice(0, 4);
+        if (useNewConvScratchHint) {
+          let currentMetaJson = "";
+          try {
+            currentMetaJson = fs.readFileSync(canonicalMetaPath, "utf-8").trim();
+          } catch {
+            // ignore
+          }
+          const desktopExt = path.extname(entry.desktopImagePath) || ".png";
+          const stagedDesktopHint = `<Artifact Directory Path>/scratch/riquex-canvas/curate/${entry.id}/desktop${desktopExt}`;
+          const stagedSecHints = secImgs.map(
+            (s) =>
+              `<Artifact Directory Path>/scratch/riquex-canvas/curate/${entry.id}/sections/${path.basename(s)}`
+          );
+          const stagedTokHint = entry.designTokensPath
+            ? `<Artifact Directory Path>/scratch/riquex-canvas/curate/${entry.id}/${path.basename(entry.designTokensPath)}`
+            : undefined;
+          return [
+            `${idx + 1}. **${entry.title}** (id: \`${entry.id}\`)`,
+            `   - Captura principal (read_file): ${stagedDesktopHint}`,
+            ...(stagedSecHints.length > 0
+              ? [`   - Bandas Retina (read_file): ${stagedSecHints.join(" | ")}`]
+              : []),
+            ...(stagedTokHint ? [`   - Tokens: ${stagedTokHint}`] : []),
+            `   - Archivo destino (write_file, Overwrite: true): <Artifact Directory Path>/scratch/riquex-canvas/curate/${entry.id}/meta.json`,
+            ...(currentMetaJson ? [`   - \`meta.json\` actual:\n\`\`\`json\n${currentMetaJson}\n\`\`\``] : [])
+          ];
+        }
+
         return [
           `${idx + 1}. **${entry.title}** (id: \`${entry.id}\`)`,
           `   - Captura principal (read_file): ${entry.desktopImagePath}`,
-          ...(secImgs.length > 0
-            ? [`   - Bandas Retina (read_file): ${secImgs.join(" | ")}`]
-            : []),
+          ...(secImgs.length > 0 ? [`   - Bandas Retina (read_file): ${secImgs.join(" | ")}`] : []),
           ...(entry.designTokensPath ? [`   - Tokens: ${entry.designTokensPath}`] : []),
-          `   - Archivo a editar (edit_file): ${metaPath}`
+          `   - Archivo a editar (edit_file): ${canonicalMetaPath}`
         ];
-      }),
+      })
+    );
+
+    const lines: string[] = [
+      `[Riquex Canvas — Curar Referencias (${entries.length})]`,
+      useNewConvScratchHint
+        ? `Analiza visualmente cada captura con \`read_file\` en paralelo como director de arte y guarda el \`meta.json\` actualizado con \`write_file\` (Overwrite: true) en la ruta destino sustituyendo \`<Artifact Directory Path>\` por tu \`Artifact Directory Path\` de \`<user_information>\`.`
+        : `Analiza visualmente cada captura con \`read_file\` en paralelo como director de arte y actualiza su \`meta.json\` con \`edit_file\`.`,
+      `Al guardar \`meta.json\`, el Canvas sincroniza y regenera automáticamente \`notes.md\`, \`index.json\` y actualiza la UI.`,
+      ``,
+      ...entryBlocks.flat(),
       ``,
       `Campos a mejorar en cada \`meta.json\`: \`title\` (descriptivo y preciso), \`category\` (DEBE ser uno de: ${REFERENCE_CATEGORIES.map((c) => `\`${c}\``).join(" | ")}), \`register\` (\`brand\`|\`product\`), \`tone\` (\`dark\`|\`light\`|\`tinted\`), \`density\` (\`airy\`|\`balanced\`|\`dense\`), \`industries\` (3–5), \`tags\` (4–6 en inglés/kebab-case), \`layoutAnatomy\` (descripción estructural concreta), \`whyItWorks\` (2–4 puntos de dirección de arte reales), \`avoidCopying\` (1–3 advertencias concretas), \`metrics\` (opcional: completa paleta/tipografía detectada respetando strings y números) y \`"curatedBy": "ai"\`.`
     ];
@@ -639,9 +847,17 @@ export class AntigravityDispatcher {
           `--title=${title}`,
           lines.join("\n")
         ]);
+        const newConvId = extractConversationId(stdout);
+        if (newConvId && this.bridge) {
+          void (async () => {
+            await Promise.all(
+              entries.map((entry) => this.bridge!.stageCurateReference(newConvId, entry))
+            );
+          })().catch(() => {});
+        }
         return {
           dispatched: true,
-          conversationId: extractConversationId(stdout) ?? undefined,
+          conversationId: newConvId ?? undefined,
           startedNewConversation: true
         };
       }
@@ -673,25 +889,37 @@ export class AntigravityDispatcher {
       };
     }
 
-    const filePath = this.store.prototypeHtmlPath(prototype.id).replace(/\\/g, "/");
-    const extraBands = (refEntry.sectionImagePaths ?? []).slice(0, 4);
+    const useBridge = Boolean(this.bridge?.isValidConversationId(targetConv));
+    const filePath =
+      useBridge && this.bridge
+        ? await this.bridge.stagePrototype(targetConv, prototype.id)
+        : this.store.prototypeHtmlPath(prototype.id).replace(/\\/g, "/");
+    const effectiveRef =
+      useBridge && this.bridge
+        ? await this.bridge.stageReferenceEntryReadOnly(targetConv, refEntry)
+        : refEntry;
+    const effectiveShotPath =
+      useBridge && this.bridge
+        ? await this.bridge.stageCaptureFile(targetConv, prototype.id, currentScreenshotPath)
+        : currentScreenshotPath;
+    const extraBands = (effectiveRef.sectionImagePaths ?? []).slice(0, 4);
 
     const lines: string[] = [
       `[Riquex Canvas — Verificar Fidelidad]`,
       `Archivo del frame: ${filePath} ("${prototype.title}", ${prototype.viewport} ${prototype.width}x${prototype.height})`,
-      `Referencia original: **${refEntry.title}** (\`${refEntry.category}\` · ${refEntry.sourceHostname})`,
+      `Referencia original: **${effectiveRef.title}** (\`${effectiveRef.category}\` · ${effectiveRef.sourceHostname})`,
       ``,
       `Compara en paralelo con \`read_file\`:`,
-      `1. Captura ORIGINAL de referencia: ${refEntry.desktopImagePath}`,
-      `2. Captura ACTUAL renderizada del frame: ${currentScreenshotPath}`,
+      `1. Captura ORIGINAL de referencia: ${effectiveRef.desktopImagePath}`,
+      `2. Captura ACTUAL renderizada del frame: ${effectiveShotPath}`,
       ...(extraBands.length > 0
         ? [
             `3. Bandas Retina de referencia:`,
             ...extraBands.map((b, i) => `   - Banda ${i + 1}: ${b}`)
           ]
         : []),
-      ...(refEntry.designTokensPath ? [`- Design Tokens: ${refEntry.designTokensPath}`] : []),
-      ...(refEntry.skeletonHtmlPath ? [`- Blueprint estructural: ${refEntry.skeletonHtmlPath}`] : []),
+      ...(effectiveRef.designTokensPath ? [`- Design Tokens: ${effectiveRef.designTokensPath}`] : []),
+      ...(effectiveRef.skeletonHtmlPath ? [`- Blueprint estructural: ${effectiveRef.skeletonHtmlPath}`] : []),
       ``,
       `Identifica desviaciones concretas entre la captura ACTUAL y la ORIGINAL (escala tipográfica, Google Fonts, proporciones, alineación, espaciados/padding, contraste de color, bordes/hairlines o elementos faltantes) y corrígelas directamente en \`${filePath}\` con \`edit_file\` en 1 turno. El canvas recargará en vivo al guardar.`
     ];
@@ -730,7 +958,20 @@ export class AntigravityDispatcher {
       };
     }
 
-    const filePath = this.store.prototypeHtmlPath(prototype.id).replace(/\\/g, "/");
+    const useBridge = Boolean(this.bridge?.isValidConversationId(targetConv));
+    const filePath =
+      useBridge && this.bridge
+        ? await this.bridge.stagePrototype(targetConv, prototype.id)
+        : this.store.prototypeHtmlPath(prototype.id).replace(/\\/g, "/");
+    const stagedScreenshots =
+      useBridge && this.bridge
+        ? await Promise.all(
+            report.screenshots.map(async (s) => ({
+              ...s,
+              path: await this.bridge!.stageCaptureFile(targetConv, prototype.id, s.path)
+            }))
+          )
+        : report.screenshots;
     const findingsBlock =
       report.findings.length > 0
         ? [
@@ -753,8 +994,8 @@ export class AntigravityDispatcher {
       ``,
       ...findingsBlock,
       ``,
-      `Capturas ligeras renderizadas (${report.screenshots.length} — lee TODAS junto a \`${filePath}\` en paralelo con \`read_file\` en tu primer turno):`,
-      ...report.screenshots.map(
+      `Capturas ligeras renderizadas (${stagedScreenshots.length} — lee TODAS junto a \`${filePath}\` en paralelo con \`read_file\` en tu primer turno):`,
+      ...stagedScreenshots.map(
         (s, idx) => `${idx + 1}. **${s.label}** (${s.yStart}–${s.yEnd}px): ${s.path}`
       ),
       ``,

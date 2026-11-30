@@ -116,9 +116,14 @@ export function useCanvasSocket() {
 
     let lastResyncAt = 0;
 
+    const getCurrentConvQuery = () => {
+      const convId = readHostConversationId() || useCanvasStore.getState().activeConversationId;
+      return convId ? `?conversationId=${encodeURIComponent(convId)}` : "";
+    };
+
     const hydrateHttp = () => {
       lastResyncAt = Date.now();
-      void apiFetch("api/state")
+      void apiFetch(`api/state${getCurrentConvQuery()}`)
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
           if (!disposed && data && Array.isArray(data.prototypes)) {
@@ -159,18 +164,26 @@ export function useCanvasSocket() {
       const hostConv = readHostConversationId();
       if (hostConv && useCanvasStore.getState().activeConversationId !== hostConv) {
         useCanvasStore.getState().setActiveConversationId(hostConv);
+        hydrateHttp();
       }
     };
 
     syncHostConversation();
     const hostSyncTimer = window.setTimeout(syncHostConversation, 250);
+    let lastKnownConvId = useCanvasStore.getState().activeConversationId;
+    const unsubConv = useCanvasStore.subscribe((state) => {
+      if (state.activeConversationId && state.activeConversationId !== lastKnownConvId) {
+        lastKnownConvId = state.activeConversationId;
+        hydrateHttp();
+      }
+    });
     hydrateHttp();
     refreshReferencesFromServer();
 
     const connectSse = () => {
       if (disposed) return;
       try {
-        es = new EventSource(apiUrl("api/events"));
+        es = new EventSource(apiUrl(`api/events${getCurrentConvQuery()}`));
 
         es.onopen = () => {
           useCanvasStore.getState().setConnected(true);
@@ -323,6 +336,7 @@ export function useCanvasSocket() {
 
     return () => {
       disposed = true;
+      unsubConv();
       clearTimeout(hostSyncTimer);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (pollTimer) clearInterval(pollTimer);
