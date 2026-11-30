@@ -1,0 +1,70 @@
+name: Publish to npm
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build & Publish riquex-canvas
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Ensure npm >= 11.5.1 for Trusted Publishing (OIDC)
+        run: npm install -g npm@latest && npm -v
+
+      - name: Check if version is already published on npm
+        id: check
+        run: |
+          VERSION=$(node -p "require('./antigravity-plugin/plugin.json').version")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if npm view "riquex-canvas@${VERSION}" version >/dev/null 2>&1; then
+            echo "already_published=true" >> "$GITHUB_OUTPUT"
+            echo "riquex-canvas@${VERSION} is already published on npm. Skipping."
+          else
+            echo "already_published=false" >> "$GITHUB_OUTPUT"
+            echo "New version detected: riquex-canvas@${VERSION}"
+          fi
+
+      - name: Install dependencies
+        if: steps.check.outputs.already_published == 'false'
+        run: pnpm install --frozen-lockfile
+
+      - name: Build and pack self-contained npm bundle
+        if: steps.check.outputs.already_published == 'false'
+        run: pnpm pack:plugin
+
+      - name: Publish to npm (Trusted Publishing OIDC)
+        if: steps.check.outputs.already_published == 'false'
+        working-directory: dist/npm-package
+        run: |
+          VERSION="${{ steps.check.outputs.version }}"
+          if [[ "$VERSION" == *"-beta"* || "$VERSION" == *"-alpha"* || "$VERSION" == *"-rc"* ]]; then
+            npm publish --provenance --access public --tag beta
+            npm dist-tag add "riquex-canvas@${VERSION}" latest || true
+          else
+            npm publish --provenance --access public
+          fi
