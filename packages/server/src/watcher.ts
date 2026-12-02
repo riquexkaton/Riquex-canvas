@@ -223,6 +223,7 @@ export function startPrototypeWatcher(
               Pick<
                 typeof meta,
                 | "generationStatus"
+                | "generationKind"
                 | "generationLabel"
                 | "interactive"
                 | "viewport"
@@ -233,6 +234,7 @@ export function startPrototypeWatcher(
             > = {};
             if (meta.generationStatus === "generating" && !deferCompletion) {
               patch.generationStatus = "ready";
+              patch.generationKind = undefined;
               patch.generationLabel = undefined;
             }
             const detected = detectPrototypeMetaFromHtml(snippet);

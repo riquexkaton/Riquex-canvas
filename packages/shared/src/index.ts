@@ -15,6 +15,9 @@ export const VIEWPORT_DIMENSIONS: Record<
 export const PrototypeGenerationStatusSchema = z.enum(["generating", "ready", "error"]);
 export type PrototypeGenerationStatus = z.infer<typeof PrototypeGenerationStatusSchema>;
 
+export const PrototypeGenerationKindSchema = z.enum(["create", "edit", "scan"]);
+export type PrototypeGenerationKind = z.infer<typeof PrototypeGenerationKindSchema>;
+
 export const PrototypeMetaSchema = z.object({
   id: z.string().min(1),
   title: z.string().min(1),
@@ -27,6 +30,7 @@ export const PrototypeMetaSchema = z.object({
   interactive: z.boolean().default(true),
   linkedConversationId: z.string().nullable().default(null),
   generationStatus: PrototypeGenerationStatusSchema.default("ready"),
+  generationKind: PrototypeGenerationKindSchema.optional(),
   generationLabel: z.string().optional(),
   createdAt: z.string(),
   updatedAt: z.string()
@@ -115,6 +119,7 @@ export const CreatePrototypeInputSchema = z.object({
   y: z.number().optional(),
   linkedConversationId: z.string().nullable().optional(),
   generationStatus: PrototypeGenerationStatusSchema.optional(),
+  generationKind: PrototypeGenerationKindSchema.optional(),
   generationLabel: z.string().optional()
 });
 export type CreatePrototypeInput = z.infer<typeof CreatePrototypeInputSchema>;

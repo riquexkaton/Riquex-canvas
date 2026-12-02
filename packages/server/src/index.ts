@@ -702,6 +702,7 @@ async function executeScratchActions(
               height,
               linkedConversationId: existingGenerating.linkedConversationId ?? conversationId,
               generationStatus: "generating",
+              generationKind: "create",
               generationLabel: label
             })) ?? existingGenerating;
           const stagedPath = brainBridge.stagedFrameHtmlPath(conversationId, updated.id);
@@ -757,6 +758,7 @@ async function executeScratchActions(
           height,
           linkedConversationId: conversationId,
           generationStatus: "generating",
+          generationKind: "create",
           generationLabel: label
         });
         clearPrototypeCancelled(created.id);
@@ -785,6 +787,7 @@ async function executeScratchActions(
         dirtyWhileGenerating.delete(act.prototypeId);
         const editing = await store.updatePrototype(act.prototypeId, {
           generationStatus: "generating",
+          generationKind: "edit",
           generationLabel: label
         });
         if (editing) {
@@ -1917,6 +1920,7 @@ app.post("/api/prompt", async (c) => {
       y: typeof body?.y === "number" ? body.y : undefined,
       linkedConversationId: conversationId,
       generationStatus: "generating",
+      generationKind: "create",
       generationLabel: "Enviando…"
     });
     clearPrototypeCancelled(created.id);
@@ -1958,6 +1962,7 @@ app.post("/api/prompt", async (c) => {
     dirtyWhileGenerating.delete(effectiveEditPrototype.id);
     const editing = await store.updatePrototype(effectiveEditPrototype.id, {
       generationStatus: "generating",
+      generationKind: "edit",
       generationLabel: "Editando…"
     });
     if (editing) {
@@ -2144,6 +2149,7 @@ app.post("/api/impeccable/run", async (c) => {
       height: dims.height,
       linkedConversationId: convId,
       generationStatus: "generating",
+      generationKind: "create",
       generationLabel: `Impeccable /${cmd}…`
     });
     clearPrototypeCancelled(createdNewProto.id);
@@ -2168,6 +2174,7 @@ app.post("/api/impeccable/run", async (c) => {
       const label = isReadOnlyCmd ? `Auditando /${cmd}…` : `Impeccable /${cmd}…`;
       const active = await store.updatePrototype(targetProtoId, {
         generationStatus: "generating",
+        generationKind: "edit",
         generationLabel: label
       });
       if (active) {
@@ -2441,6 +2448,7 @@ app.post("/api/prototypes/:id/verify-fidelity", async (c) => {
   dirtyWhileGenerating.delete(proto.id);
   const checkingProto = await store.updatePrototype(proto.id, {
     generationStatus: "generating",
+    generationKind: "scan",
     generationLabel: "Verificando fidelidad…"
   });
   if (checkingProto) {
@@ -2506,6 +2514,7 @@ app.post("/api/prototypes/:id/visual-review", async (c) => {
   dirtyWhileGenerating.delete(proto.id);
   const reviewingProto = await store.updatePrototype(proto.id, {
     generationStatus: "generating",
+    generationKind: "scan",
     generationLabel: "Revisando…"
   });
   if (reviewingProto) {

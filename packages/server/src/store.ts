@@ -485,6 +485,7 @@ export class CanvasStore {
       interactive: input.interactive ?? true,
       linkedConversationId: input.linkedConversationId ?? null,
       generationStatus: input.generationStatus ?? "ready",
+      generationKind: input.generationKind,
       generationLabel: input.generationLabel,
       createdAt: now,
       updatedAt: now
@@ -524,15 +525,19 @@ export class CanvasStore {
         | "interactive"
         | "linkedConversationId"
         | "generationStatus"
+        | "generationKind"
         | "generationLabel"
       >
     >
   ): Promise<PrototypeMeta | null> {
     const current = await this.getPrototype(id);
     if (!current) return null;
+    const isBecomingReady = patch.generationStatus === "ready";
     const updated: PrototypeMeta = {
       ...current,
       ...patch,
+      ...(isBecomingReady && !("generationKind" in patch) ? { generationKind: undefined } : {}),
+      ...(isBecomingReady && !("generationLabel" in patch) ? { generationLabel: undefined } : {}),
       updatedAt: new Date().toISOString()
     };
     await fs.writeFile(this.prototypeMetaPath(id), JSON.stringify(updated, null, 2) + "\n", "utf-8");
@@ -552,6 +557,7 @@ export class CanvasStore {
         | "height"
         | "linkedConversationId"
         | "generationStatus"
+        | "generationKind"
         | "generationLabel"
       >
     >
@@ -563,6 +569,7 @@ export class CanvasStore {
     return this.updatePrototype(id, {
       ...(metaPatch ?? {}),
       generationStatus: nextStatus,
+      generationKind: nextStatus === "ready" ? undefined : metaPatch?.generationKind,
       generationLabel: nextStatus === "ready" ? undefined : metaPatch?.generationLabel
     });
   }

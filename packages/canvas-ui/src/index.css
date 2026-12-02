@@ -141,3 +141,41 @@ pre,
   background: var(--cs-outline-strong);
   border-radius: 999px;
 }
+
+/* Comment pin M3 Expressive Aura Morph loader */
+@keyframes cs-pin-morph-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes cs-pin-pulse-wave {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(1.52);
+    opacity: 0;
+  }
+}
+
+.cs-pin-morph-spin-fast {
+  animation: cs-pin-morph-spin 3.2s linear infinite;
+}
+
+.cs-pin-morph-spin-slow {
+  animation: cs-pin-morph-spin 7.2s linear infinite;
+}
+
+.cs-pin-pulse-wave {
+  animation: cs-pin-pulse-wave 1.6s cubic-bezier(0.2, 0, 0, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cs-pin-morph-spin-fast,
+  .cs-pin-morph-spin-slow,
+  .cs-pin-pulse-wave {
+    animation: none;
+  }
+}
