@@ -35,7 +35,7 @@ const PLAYER_VIEWPORTS: Array<{
   { id: "desktop", label: "Desktop (1200px)", width: "1200px", icon: Monitor },
   { id: "laptop720", label: "Laptop 720p (1280×720)", width: "1280px", height: "720px", icon: Laptop },
   { id: "tablet", label: "Tablet (768px)", width: "768px", icon: Tablet },
-  { id: "mobile", label: "Mobile (390px)", width: "390px", icon: Smartphone }
+  { id: "mobile", label: "Mobile (390×844)", width: "390px", height: "844px", icon: Smartphone }
 ];
 
 export function InteractivePlayerModal() {

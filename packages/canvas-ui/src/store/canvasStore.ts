@@ -168,6 +168,8 @@ export interface CanvasState {
   recentlyUpdatedReferenceIds: Record<string, number>;
   pinnedReferenceIds: string[];
   referenceMode: ReferenceMode;
+  promptViewport: "desktop" | "mobile";
+  promptInteractive: boolean;
   prototypeReferenceMap: Record<string, string>;
   useCuratedReferences: boolean;
   accentHue: number;
@@ -226,6 +228,8 @@ export interface CanvasState {
   togglePinnedReference: (id: string) => void;
   clearPinnedReferences: () => void;
   setReferenceMode: (mode: ReferenceMode) => void;
+  setPromptViewport: (viewport: "desktop" | "mobile") => void;
+  setPromptInteractive: (interactive: boolean) => void;
   linkPrototypeReference: (prototypeId: string, referenceId: string) => void;
   setUseCuratedReferences: (enabled: boolean) => void;
   setAccent: (hue: number, intensity?: number) => void;
@@ -267,6 +271,8 @@ export const useCanvasStore = create<CanvasState>()(
       recentlyUpdatedReferenceIds: {},
       pinnedReferenceIds: [],
       referenceMode: "faithful",
+      promptViewport: "desktop",
+      promptInteractive: true,
       prototypeReferenceMap: {},
       useCuratedReferences: localStorage.getItem("rq_use_curated_refs") === "true",
       accentHue: readInitialHue(),
@@ -383,11 +389,15 @@ export const useCanvasStore = create<CanvasState>()(
         set((state) => {
           const nextHeights = { ...state.contentHeights };
           delete nextHeights[id];
+          const nextRefMap = { ...state.prototypeReferenceMap };
+          delete nextRefMap[id];
           return {
             prototypes: state.prototypes.filter((p) => p.id !== id),
             comments: state.comments.filter((c) => c.prototypeId !== id),
             selectedPrototypeIds: state.selectedPrototypeIds.filter((sid) => sid !== id),
-            contentHeights: nextHeights
+            contentHeights: nextHeights,
+            prototypeReferenceMap: nextRefMap,
+            focusRequestId: state.focusRequestId === id ? null : state.focusRequestId
           };
         }),
 
@@ -564,6 +574,8 @@ export const useCanvasStore = create<CanvasState>()(
         }),
       clearPinnedReferences: () => set({ pinnedReferenceIds: [] }),
       setReferenceMode: (referenceMode) => set({ referenceMode }),
+      setPromptViewport: (promptViewport) => set({ promptViewport }),
+      setPromptInteractive: (promptInteractive) => set({ promptInteractive }),
       linkPrototypeReference: (prototypeId, referenceId) =>
         set((s) => ({
           prototypeReferenceMap: { ...s.prototypeReferenceMap, [prototypeId]: referenceId }

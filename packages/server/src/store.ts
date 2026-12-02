@@ -157,8 +157,44 @@ function slugify(input: string): string {
   return base || `proto-${crypto.randomBytes(3).toString("hex")}`;
 }
 
+function decodeBasicEntities(s: string): string {
+  return s
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export interface DetectedHtmlMeta {
+  interactive?: boolean;
+  viewport?: "desktop" | "tablet" | "mobile" | "custom";
+  width?: number;
+  height?: number;
+  explicitTitle?: string;
+  htmlTitle?: string;
+}
+
+function readMetaTagContent(head: string, name: string): string | null {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re1 = new RegExp(
+    `<meta\\b[^>]*\\bname=["']${escaped}["'][^>]*\\bcontent=["']([^"']+)["'][^>]*>`,
+    "i"
+  );
+  const m1 = head.match(re1);
+  if (m1?.[1]) return m1[1].trim();
+  const re2 = new RegExp(
+    `<meta\\b[^>]*\\bcontent=["']([^"']+)["'][^>]*\\bname=["']${escaped}["'][^>]*>`,
+    "i"
+  );
+  const m2 = head.match(re2);
+  return m2?.[1] ? m2[1].trim() : null;
+}
+
 export function detectInteractiveFromHtml(html: string): boolean | undefined {
-  const head = html.slice(0, 2000);
+  const head = html.slice(0, 2500);
   if (
     /name=["']rq-interactive["'][^>]*content=["']false["']/i.test(head) ||
     /content=["']false["'][^>]*name=["']rq-interactive["']/i.test(head) ||
@@ -176,6 +212,55 @@ export function detectInteractiveFromHtml(html: string): boolean | undefined {
   return undefined;
 }
 
+export function detectPrototypeMetaFromHtml(html: string): DetectedHtmlMeta {
+  const head = html.slice(0, 3000);
+  const result: DetectedHtmlMeta = {};
+
+  const interactive = detectInteractiveFromHtml(head);
+  if (interactive !== undefined) result.interactive = interactive;
+
+  const rawViewport =
+    readMetaTagContent(head, "rq-viewport") ??
+    head.match(/data-rq-viewport=["']([^"']+)["']/i)?.[1]?.trim() ??
+    null;
+  if (rawViewport) {
+    const vp = rawViewport.toLowerCase();
+    if (vp === "desktop" || vp === "tablet" || vp === "mobile" || vp === "custom") {
+      result.viewport = vp;
+    }
+  }
+
+  const rawWidth = readMetaTagContent(head, "rq-width");
+  if (rawWidth) {
+    const w = Number(rawWidth);
+    if (Number.isFinite(w) && w >= 200 && w <= 2400) result.width = Math.round(w);
+  }
+  const rawHeight = readMetaTagContent(head, "rq-height");
+  if (rawHeight) {
+    const h = Number(rawHeight);
+    if (Number.isFinite(h) && h >= 200 && h <= 2400) result.height = Math.round(h);
+  }
+
+  const explicitTitle = readMetaTagContent(head, "rq-title");
+  if (explicitTitle) {
+    const clean = decodeBasicEntities(explicitTitle).slice(0, 80);
+    if (clean) result.explicitTitle = clean;
+  }
+
+  const titleMatch = head.match(/<title[^>]*>([^<]{1,120})<\/title>/i);
+  if (titleMatch?.[1]) {
+    const clean = decodeBasicEntities(titleMatch[1]).slice(0, 80);
+    if (
+      clean &&
+      !/^(document|untitled|index|page|app|react app|vite app|nuevo dise[nñ]o)$/i.test(clean)
+    ) {
+      result.htmlTitle = clean;
+    }
+  }
+
+  return result;
+}
+
 export class CanvasStore {
   readonly workspaceDir: string;
   readonly prototypesDir: string;
@@ -183,6 +268,7 @@ export class CanvasStore {
   readonly capturesDir: string;
   readonly commentsFile: string;
   readonly settingsFile: string;
+  private metaInitLock: Promise<void> = Promise.resolve();
 
   constructor(workspaceDir: string) {
     this.workspaceDir = workspaceDir;
@@ -274,7 +360,8 @@ export class CanvasStore {
 
   async getPrototype(
     id: string,
-    fallbackConversationId?: string | null
+    fallbackConversationId?: string | null,
+    fallbackDefaults?: { viewport?: "desktop" | "tablet" | "mobile"; interactive?: boolean }
   ): Promise<PrototypeMeta | null> {
     const dir = this.prototypeDir(id);
     const metaPath = this.prototypeMetaPath(id);
@@ -282,26 +369,54 @@ export class CanvasStore {
       const raw = await fs.readFile(metaPath, "utf-8");
       return PrototypeMetaSchema.parse(JSON.parse(raw));
     } catch {
+      let release!: () => void;
+      const prevLock = this.metaInitLock;
+      this.metaInitLock = new Promise<void>((res) => {
+        release = res;
+      });
+      await prevLock;
       try {
+        // Re-check after acquiring lock in case a parallel call created prototype.json
+        try {
+          const raw = await fs.readFile(metaPath, "utf-8");
+          return PrototypeMetaSchema.parse(JSON.parse(raw));
+        } catch {
+          // proceed to initialize from index.html
+        }
+
         const htmlPath = path.join(dir, "index.html");
         const htmlContent = await fs.readFile(htmlPath, "utf-8");
-        const detectedInteractive = detectInteractiveFromHtml(htmlContent);
+        const detected = detectPrototypeMetaFromHtml(htmlContent);
+        const viewport = detected.viewport ?? fallbackDefaults?.viewport ?? "desktop";
+        const presetDims =
+          viewport !== "custom"
+            ? VIEWPORT_DIMENSIONS[viewport]
+            : { width: 1200, height: 780 };
+        const width = detected.width ?? presetDims.width;
+        const height = detected.height ?? presetDims.height;
+
         const existing = await this.listPrototypesRaw(id);
-        const maxRight = existing.reduce((acc, p) => Math.max(acc, p.x + p.width), 0);
-        const x = existing.length === 0 ? 80 : maxRight + 100;
+        const scopedExisting = fallbackConversationId
+          ? existing.filter((p) => p.linkedConversationId === fallbackConversationId)
+          : existing;
+        const layoutPool = scopedExisting.length > 0 ? scopedExisting : existing;
+        const maxRight = layoutPool.reduce((acc, p) => Math.max(acc, p.x + p.width), 0);
+        const x = layoutPool.length === 0 ? 80 : maxRight + 100;
+        const y = layoutPool.length > 0 ? layoutPool[0].y : 80;
         const now = new Date().toISOString();
-        const title = id
+        const slugTitle = id
           .replace(/[-_]+/g, " ")
           .replace(/\b\w/g, (c) => c.toUpperCase());
+        const title = detected.explicitTitle || detected.htmlTitle || slugTitle;
         const fallback: PrototypeMeta = {
           id,
           title,
           x,
-          y: 80,
-          width: 1200,
-          height: 780,
-          viewport: "desktop",
-          interactive: detectedInteractive ?? true,
+          y,
+          width,
+          height,
+          viewport,
+          interactive: detected.interactive ?? fallbackDefaults?.interactive ?? true,
           linkedConversationId: fallbackConversationId ?? null,
           generationStatus: "ready",
           createdAt: now,
@@ -311,6 +426,8 @@ export class CanvasStore {
         return fallback;
       } catch {
         return null;
+      } finally {
+        release();
       }
     }
   }
@@ -613,6 +730,39 @@ export class CanvasStore {
         c.prototypeId === prototypeId &&
         (c.status === "in_progress" || c.status === "queued")
       ) {
+        const updated: CanvasComment = {
+          ...c,
+          status: "resolved",
+          updatedAt: now
+        };
+        changed.push(updated);
+        return updated;
+      }
+      return c;
+    });
+    if (changed.length > 0) {
+      await this.saveComments(next);
+    }
+    return changed;
+  }
+
+  async resolveCommentsByFilter(filter: {
+    prototypeId?: string;
+    commentIds?: string[];
+  }): Promise<CanvasComment[]> {
+    const comments = await this.listComments();
+    const idSet =
+      Array.isArray(filter.commentIds) && filter.commentIds.length > 0
+        ? new Set(filter.commentIds)
+        : null;
+    const changed: CanvasComment[] = [];
+    const now = new Date().toISOString();
+    const next = comments.map((c) => {
+      if (c.status === "resolved") return c;
+      const matchesId = idSet ? idSet.has(c.id) : false;
+      const matchesProto =
+        !idSet && filter.prototypeId && c.prototypeId === filter.prototypeId;
+      if (matchesId || matchesProto) {
         const updated: CanvasComment = {
           ...c,
           status: "resolved",

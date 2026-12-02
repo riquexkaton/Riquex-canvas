@@ -4,7 +4,13 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import chokidar, { type FSWatcher } from "chokidar";
-import type { CuratedReferenceMatch, DesignReferenceEntry } from "@riquex/shared";
+import {
+  IMPECCABLE_COMMANDS,
+  type CuratedReferenceMatch,
+  type DesignReferenceEntry,
+  type ReferenceMode,
+  type UiContextPayload
+} from "@riquex/shared";
 import type { CanvasStore } from "./store.js";
 import type { ReferenceLibraryRegistry } from "./references.js";
 
@@ -50,6 +56,19 @@ export interface StagedCuratePaths {
   designTokensPath?: string;
 }
 
+export interface ScratchActionRequest {
+  action: string;
+  prototypeId?: string;
+  title?: string;
+  viewport?: "desktop" | "tablet" | "mobile" | "custom";
+  width?: number;
+  height?: number;
+  interactive?: boolean;
+  commentIds?: string[];
+  referenceId?: string;
+  mode?: "fix" | "report";
+}
+
 export interface BrainBridgeCallbacks {
   onFrameSynced: (params: {
     conversationId: string;
@@ -62,6 +81,13 @@ export interface BrainBridgeCallbacks {
     referenceId: string;
     stagedMetaPath: string;
   }) => Promise<void> | void;
+  onActionRequested?: (params: {
+    conversationId: string;
+    actions: ScratchActionRequest[];
+  }) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  isPrototypeCancelled?: (prototypeId: string) => boolean;
+  getUiContext?: (conversationId: string) => UiContextPayload | null;
+  getServerPort?: () => number;
 }
 
 /**
@@ -73,7 +99,8 @@ export interface BrainBridgeCallbacks {
  * no workspace) and `Non-Workspace File Access` is set to `ask` or `deny`.
  *
  * The sidecar Node.js server watches the staged folder and mirrors agent edits back into
- * the canonical persistent store (~/.riquex-canvas/) in real time.
+ * the canonical persistent store (~/.riquex-canvas/) in real time, while also maintaining
+ * a live `context.json` and zero-permission `action.json` bridge for native Antigravity chat.
  */
 export class BrainBridge {
   readonly appDataDir: string;
@@ -82,7 +109,9 @@ export class BrainBridge {
   private references: ReferenceLibraryRegistry;
   private callbacks: BrainBridgeCallbacks;
   private watchers = new Map<string, { watcher: FSWatcher; lastTouchedAt: number }>();
+  private artifactDirOverrides = new Map<string, string>();
   private stagedHashes = new Map<string, string>();
+  private lastContextHashes = new Map<string, string>();
   private debounceTimers = new Map<string, NodeJS.Timeout>();
 
   constructor(
@@ -106,12 +135,40 @@ export class BrainBridge {
     return isSafeSegment(convId);
   }
 
+  /**
+   * Registers an explicit artifactDirectoryPath reported by Antigravity hooks so IDE,
+   * CLI, and Antigravity 2.0 all resolve to the exact scratch folder the agent sees.
+   */
+  registerArtifactDir(conversationId: string, artifactDirectoryPath: string | null | undefined): void {
+    if (!this.isValidConversationId(conversationId)) return;
+    if (!artifactDirectoryPath || typeof artifactDirectoryPath !== "string") return;
+    const resolved = path.resolve(artifactDirectoryPath.trim());
+    if (!resolved) return;
+    this.artifactDirOverrides.set(conversationId, resolved);
+  }
+
   bridgeDir(conversationId: string): string {
+    const override = this.artifactDirOverrides.get(conversationId);
+    if (override) {
+      return path.join(override, "scratch", "riquex-canvas");
+    }
     return path.join(this.brainRoot, conversationId, "scratch", "riquex-canvas");
   }
 
   framesDir(conversationId: string): string {
     return path.join(this.bridgeDir(conversationId), "frames");
+  }
+
+  contextFilePath(conversationId: string): string {
+    return path.join(this.bridgeDir(conversationId), "context.json");
+  }
+
+  actionFilePath(conversationId: string): string {
+    return path.join(this.bridgeDir(conversationId), "action.json");
+  }
+
+  actionResultFilePath(conversationId: string): string {
+    return path.join(this.bridgeDir(conversationId), "action-result.json");
   }
 
   stagedFrameHtmlPath(conversationId: string, prototypeId: string): string {
@@ -120,6 +177,10 @@ export class BrainBridge {
 
   stagedCurateMetaPath(conversationId: string, referenceId: string): string {
     return path.join(this.bridgeDir(conversationId), "curate", referenceId, "meta.json");
+  }
+
+  getWatchedConversationIds(): string[] {
+    return Array.from(this.watchers.keys());
   }
 
   private stageKey(conversationId: string, kind: "frames" | "curate", itemId: string): string {
@@ -184,12 +245,24 @@ export class BrainBridge {
     }
 
     const root = this.bridgeDir(conversationId);
-    await fsp.mkdir(path.join(root, "frames"), { recursive: true });
-    await fsp.mkdir(path.join(root, "curate"), { recursive: true });
+    const framesRoot = path.resolve(root, "frames");
+    const curateRoot = path.resolve(root, "curate");
+    const actionFile = path.resolve(root, "action.json");
+    await fsp.mkdir(framesRoot, { recursive: true });
+    await fsp.mkdir(curateRoot, { recursive: true });
 
-    const watcher = chokidar.watch([path.join(root, "frames"), path.join(root, "curate")], {
+    const ignoredDirs = new Set(["refs", "captures", "attachments", "skills"]);
+    const watcher = chokidar.watch(root, {
       ignoreInitial: true,
       depth: 4,
+      ignored: (targetPath: string) => {
+        const rel = path.relative(root, path.resolve(targetPath));
+        if (!rel || rel === ".") return false;
+        const first = rel.split(path.sep)[0];
+        if (ignoredDirs.has(first)) return true;
+        if (rel === "context.json" || rel === "action-result.json") return true;
+        return false;
+      },
       awaitWriteFinish: {
         stabilityThreshold: 40,
         pollInterval: 20
@@ -198,8 +271,13 @@ export class BrainBridge {
 
     const handleChange = (changedPath: string) => {
       const resolved = path.resolve(changedPath);
-      const framesRoot = path.resolve(root, "frames");
-      const curateRoot = path.resolve(root, "curate");
+
+      if (resolved === actionFile) {
+        this.scheduleSync(`action:${conversationId}`, async () => {
+          await this.processActionFile(conversationId, resolved);
+        });
+        return;
+      }
 
       const relFrames = path.relative(framesRoot, resolved);
       if (relFrames && !relFrames.startsWith("..") && !path.isAbsolute(relFrames)) {
@@ -235,10 +313,83 @@ export class BrainBridge {
 
     this.watchers.set(conversationId, { watcher, lastTouchedAt: Date.now() });
 
-    // Catch up any files the agent wrote before Canvas connected, then pre-stage
-    // any canonical frames linked to this conversation so direct-chat edits find them.
+    // Catch up any files the agent wrote before Canvas connected, pre-stage canonical
+    // frames linked to this conversation, and publish a fresh context.json.
     await this.syncConversation(conversationId);
     await this.preStageLinkedPrototypes(conversationId);
+    await this.writeContextFile(conversationId);
+  }
+
+  /**
+   * Permanently removes staged copies of a deleted/cancelled prototype across all
+   * conversation scratch directories so deleted frames can never resurrect on future turns.
+   */
+  async removeStagedPrototype(
+    prototypeId: string,
+    preferredConvIds: Array<string | null | undefined> = []
+  ): Promise<void> {
+    if (!isSafeSegment(prototypeId)) return;
+
+    // 1. Cancel any pending debounce timers for this prototype
+    for (const [key, timer] of this.debounceTimers.entries()) {
+      if (key.includes(`:${prototypeId}:`) || key.endsWith(`:${prototypeId}`)) {
+        clearTimeout(timer);
+        this.debounceTimers.delete(key);
+      }
+    }
+
+    // 2. Clear cached staged hashes for this prototype across all conversations
+    const hashSuffix = `:frames:${prototypeId}`;
+    for (const key of Array.from(this.stagedHashes.keys())) {
+      if (key.endsWith(hashSuffix)) {
+        this.stagedHashes.delete(key);
+      }
+    }
+
+    // 3. Collect all candidate frame directories to remove
+    const targetDirs = new Set<string>();
+    const candidateConvIds = new Set<string>();
+    for (const id of preferredConvIds) {
+      if (this.isValidConversationId(id)) candidateConvIds.add(id);
+    }
+    for (const id of this.watchers.keys()) {
+      candidateConvIds.add(id);
+    }
+    for (const id of this.artifactDirOverrides.keys()) {
+      candidateConvIds.add(id);
+    }
+
+    for (const convId of candidateConvIds) {
+      targetDirs.add(path.join(this.framesDir(convId), prototypeId));
+    }
+
+    // Also scan brainRoot so even previously unwatched conversations lose any stale copy
+    if (fs.existsSync(this.brainRoot)) {
+      const brainEntries = await fsp.readdir(this.brainRoot, { withFileTypes: true }).catch(() => []);
+      for (const entry of brainEntries) {
+        if (!entry.isDirectory() || !isSafeSegment(entry.name)) continue;
+        const candidate = path.join(
+          this.brainRoot,
+          entry.name,
+          "scratch",
+          "riquex-canvas",
+          "frames",
+          prototypeId
+        );
+        if (fs.existsSync(candidate)) {
+          targetDirs.add(candidate);
+        }
+      }
+    }
+
+    await Promise.all(
+      Array.from(targetDirs).map((dir) =>
+        fsp.rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 60 }).catch(() => {})
+      )
+    );
+
+    // 4. Refresh context.json for watched conversations so the deleted frame disappears immediately
+    await this.refreshWatchedContexts();
   }
 
   /**
@@ -251,6 +402,7 @@ export class BrainBridge {
     const protos = await this.store.listPrototypes().catch(() => []);
     for (const proto of protos) {
       if (proto.linkedConversationId !== conversationId) continue;
+      if (this.callbacks.isPrototypeCancelled?.(proto.id)) continue;
       const src = this.store.prototypeHtmlPath(proto.id);
       const dst = this.stagedFrameHtmlPath(conversationId, proto.id);
       const srcStat = await fsp.stat(src).catch(() => null);
@@ -267,6 +419,141 @@ export class BrainBridge {
     }
   }
 
+  /**
+   * Publishes a compact, always-fresh `context.json` inside the conversation's scratch
+   * directory so native Antigravity chat has full parity with the extension prompt bar.
+   */
+  async writeContextFile(conversationId: string | null | undefined): Promise<string | null> {
+    if (!this.isValidConversationId(conversationId)) return null;
+
+    const [allProtos, allComments, allRefs, refConfig] = await Promise.all([
+      this.store.listPrototypes().catch(() => []),
+      this.store.listComments().catch(() => []),
+      this.references.listReferences().catch(() => []),
+      this.references.readConfig().catch(() => ({ useCuratedReferences: false }))
+    ]);
+
+    const convProtos = allProtos.filter(
+      (p) =>
+        p.linkedConversationId === conversationId && !this.callbacks.isPrototypeCancelled?.(p.id)
+    );
+    const uiCtx = this.callbacks.getUiContext?.(conversationId) ?? null;
+    const validProtoIds = new Set(convProtos.map((p) => p.id));
+    const selectedIds = (uiCtx?.selectedPrototypeIds ?? []).filter((id) => validProtoIds.has(id));
+    const selectedSet = new Set(selectedIds);
+
+    // Ensure every linked prototype is staged so its filePath is always readable/editable
+    for (const proto of convProtos) {
+      const dst = this.stagedFrameHtmlPath(conversationId, proto.id);
+      if (!fs.existsSync(dst)) {
+        const src = this.store.prototypeHtmlPath(proto.id);
+        const content = await fsp.readFile(src, "utf-8").catch(() => null);
+        if (content !== null) {
+          this.recordStagedHash(conversationId, "frames", proto.id, content);
+          await fsp.mkdir(path.dirname(dst), { recursive: true });
+          await fsp.writeFile(dst, content, "utf-8").catch(() => {});
+        }
+      }
+    }
+
+    // Stage any pinned references from the UI so native chat can read them without prompts
+    const pinnedIds = uiCtx?.pinnedReferenceIds ?? [];
+    const stagedPinnedRefs: Array<Record<string, unknown>> = [];
+    for (const refId of pinnedIds) {
+      const entry = allRefs.find((r) => r.id === refId);
+      if (!entry) continue;
+      const staged = await this.stageReferenceEntryReadOnly(conversationId, entry);
+      stagedPinnedRefs.push({
+        id: staged.id,
+        title: staged.title,
+        category: staged.category,
+        tone: staged.tone,
+        density: staged.density,
+        layoutAnatomy: staged.layoutAnatomy,
+        whyItWorks: staged.whyItWorks,
+        avoidCopying: staged.avoidCopying,
+        desktopImagePath: staged.desktopImagePath,
+        sectionImagePaths: staged.sectionImagePaths.slice(0, 6),
+        designTokensPath: staged.designTokensPath ?? null,
+        skeletonHtmlPath: staged.skeletonHtmlPath ?? null
+      });
+    }
+
+    const port = this.callbacks.getServerPort?.() ?? 4173;
+    const contextObj = {
+      conversationId,
+      serverUrl: `http://127.0.0.1:${port}`,
+      framesDir: toPosix(this.framesDir(conversationId)),
+      actionFile: toPosix(this.actionFilePath(conversationId)),
+      actionResultFile: toPosix(this.actionResultFilePath(conversationId)),
+      selectedPrototypeIds: selectedIds,
+      promptBarDefaults: {
+        viewport: uiCtx?.promptViewport ?? "desktop",
+        interactive: uiCtx?.promptInteractive ?? true
+      },
+      frames: convProtos.map((p) => {
+        const pendingComments = allComments
+          .filter((c) => c.prototypeId === p.id && c.status !== "resolved")
+          .map((c) => ({
+            id: c.id,
+            status: c.status,
+            body: c.body,
+            selector: c.dom?.selector ?? null,
+            textSnippet: c.dom?.textSnippet?.slice(0, 100) ?? null,
+            replies: c.replies.map((r) => ({ author: r.author, body: r.body }))
+          }));
+        return {
+          id: p.id,
+          title: p.title,
+          viewport: p.viewport,
+          width: p.width,
+          height: p.height,
+          interactive: p.interactive !== false,
+          selected: selectedSet.has(p.id),
+          generationStatus: p.generationStatus,
+          filePath: toPosix(this.stagedFrameHtmlPath(conversationId, p.id)),
+          updatedAt: p.updatedAt,
+          pendingComments
+        };
+      }),
+      references: {
+        useCuratedReferences: refConfig.useCuratedReferences,
+        referenceMode: (uiCtx?.referenceMode ?? "faithful") as ReferenceMode,
+        pinned: stagedPinnedRefs,
+        library: allRefs.slice(0, 40).map((r) => ({
+          id: r.id,
+          title: r.title,
+          category: r.category,
+          tone: r.tone,
+          tags: r.tags.slice(0, 6)
+        }))
+      },
+      impeccableCommands: IMPECCABLE_COMMANDS.map((c) => c.id)
+    };
+
+    const json = JSON.stringify(contextObj, null, 2) + "\n";
+    const hash = this.hashContent(json);
+    const ctxPath = this.contextFilePath(conversationId);
+    if (this.lastContextHashes.get(conversationId) === hash && fs.existsSync(ctxPath)) {
+      return toPosix(ctxPath);
+    }
+
+    await fsp.mkdir(path.dirname(ctxPath), { recursive: true });
+    await fsp.writeFile(ctxPath, json, "utf-8");
+    this.lastContextHashes.set(conversationId, hash);
+    return toPosix(ctxPath);
+  }
+
+  async refreshWatchedContexts(targetConvId?: string | null): Promise<void> {
+    const ids = new Set<string>(this.watchers.keys());
+    if (this.isValidConversationId(targetConvId)) {
+      ids.add(targetConvId);
+    }
+    await Promise.all(
+      Array.from(ids).map((convId) => this.writeContextFile(convId).catch(() => {}))
+    );
+  }
+
   private scheduleSync(key: string, fn: () => Promise<void>): void {
     const prev = this.debounceTimers.get(key);
     if (prev) clearTimeout(prev);
@@ -279,12 +566,18 @@ export class BrainBridge {
   }
 
   /**
-   * Forces a one-shot scan of `frames/` and `curate/` for a conversation (called on
-   * watcher startup and on the Antigravity Stop hook so no edit is ever missed).
+   * Forces a one-shot scan of `action.json`, `frames/`, and `curate/` for a conversation
+   * (called on watcher startup and on the Antigravity Stop hook so no edit is ever missed).
    */
   async syncConversation(conversationId: string | null | undefined): Promise<void> {
     if (!this.isValidConversationId(conversationId)) return;
     const root = this.bridgeDir(conversationId);
+
+    // 0. Process pending scratch actions first (e.g. delete_frame before scanning frames!)
+    const actionFile = path.join(root, "action.json");
+    if (fs.existsSync(actionFile)) {
+      await this.processActionFile(conversationId, actionFile);
+    }
 
     // 1. Sync frames/<protoId>/index.html
     const framesRoot = path.join(root, "frames");
@@ -313,6 +606,57 @@ export class BrainBridge {
     }
   }
 
+  private async processActionFile(conversationId: string, actionPath: string): Promise<void> {
+    if (!this.callbacks.onActionRequested) return;
+    const raw = await fsp.readFile(actionPath, "utf-8").catch(() => null);
+    if (!raw || !raw.trim()) return;
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return;
+    }
+
+    const actions: ScratchActionRequest[] = Array.isArray(parsed)
+      ? parsed.filter((x): x is ScratchActionRequest => Boolean(x && typeof x === "object" && typeof (x as ScratchActionRequest).action === "string"))
+      : parsed && typeof parsed === "object" && typeof (parsed as ScratchActionRequest).action === "string"
+        ? [parsed as ScratchActionRequest]
+        : [];
+    if (actions.length === 0) return;
+
+    // Remove action.json immediately so a second event doesn't double-execute it
+    await fsp.rm(actionPath, { force: true }).catch(() => {});
+
+    try {
+      const result = await this.callbacks.onActionRequested({ conversationId, actions });
+      const resultPath = this.actionResultFilePath(conversationId);
+      await fsp.writeFile(
+        resultPath,
+        JSON.stringify({ ok: true, executedAt: new Date().toISOString(), ...result }, null, 2) + "\n",
+        "utf-8"
+      );
+      await this.writeContextFile(conversationId);
+    } catch (err) {
+      const resultPath = this.actionResultFilePath(conversationId);
+      await fsp
+        .writeFile(
+          resultPath,
+          JSON.stringify(
+            {
+              ok: false,
+              executedAt: new Date().toISOString(),
+              error: err instanceof Error ? err.message : String(err)
+            },
+            null,
+            2
+          ) + "\n",
+          "utf-8"
+        )
+        .catch(() => {});
+    }
+  }
+
   private async syncFrameFileToCanonical(
     conversationId: string,
     prototypeId: string,
@@ -320,6 +664,18 @@ export class BrainBridge {
     stagedPath: string
   ): Promise<void> {
     if (!isSafeSegment(prototypeId)) return;
+
+    // Guard against resurrecting a cancelled frame whose turn finished late
+    if (this.callbacks.isPrototypeCancelled?.(prototypeId)) {
+      await fsp
+        .rm(path.join(this.framesDir(conversationId), prototypeId), {
+          recursive: true,
+          force: true
+        })
+        .catch(() => {});
+      return;
+    }
+
     const stagedBuf = await fsp.readFile(stagedPath).catch(() => null);
     if (!stagedBuf || stagedBuf.length === 0) return;
 
@@ -332,6 +688,20 @@ export class BrainBridge {
     const canonicalTarget = path.join(this.store.prototypeDir(prototypeId), ...relFile.split("/"));
     const canonicalBuf = await fsp.readFile(canonicalTarget).catch(() => null);
     if (canonicalBuf && canonicalBuf.equals(stagedBuf)) {
+      if (relFile === "index.html") {
+        this.recordStagedHash(conversationId, "frames", prototypeId, stagedBuf);
+      }
+      return;
+    }
+
+    // Re-check cancellation right before mirroring to canonical
+    if (this.callbacks.isPrototypeCancelled?.(prototypeId)) {
+      await fsp
+        .rm(path.join(this.framesDir(conversationId), prototypeId), {
+          recursive: true,
+          force: true
+        })
+        .catch(() => {});
       return;
     }
 
@@ -341,6 +711,11 @@ export class BrainBridge {
       relFile,
       stagedPath
     });
+
+    if (relFile === "index.html") {
+      this.recordStagedHash(conversationId, "frames", prototypeId, stagedBuf);
+      await this.writeContextFile(conversationId).catch(() => {});
+    }
   }
 
   private async syncCurateMetaToCanonical(
@@ -367,6 +742,7 @@ export class BrainBridge {
 
     const canonicalRaw = await fsp.readFile(canonicalMetaPath, "utf-8").catch(() => null);
     if (canonicalRaw !== null && canonicalRaw.trim() === stagedRaw.trim()) {
+      this.recordStagedHash(conversationId, "curate", referenceId, stagedRaw);
       return;
     }
 
@@ -375,6 +751,7 @@ export class BrainBridge {
       referenceId,
       stagedMetaPath
     });
+    this.recordStagedHash(conversationId, "curate", referenceId, stagedRaw);
   }
 
   // ---------------------------------------------------------------------------
@@ -384,11 +761,14 @@ export class BrainBridge {
   async stagePrototype(conversationId: string, prototypeId: string): Promise<string> {
     await this.watchConversation(conversationId);
     const dst = this.stagedFrameHtmlPath(conversationId, prototypeId);
+    if (this.callbacks.isPrototypeCancelled?.(prototypeId)) {
+      return toPosix(dst);
+    }
     const src = this.store.prototypeHtmlPath(prototypeId);
-    await fsp.mkdir(path.dirname(dst), { recursive: true });
     if (fs.existsSync(src)) {
       const content = await fsp.readFile(src, "utf-8");
       this.recordStagedHash(conversationId, "frames", prototypeId, content);
+      await fsp.mkdir(path.dirname(dst), { recursive: true });
       await fsp.writeFile(dst, content, "utf-8");
     }
     return toPosix(dst);

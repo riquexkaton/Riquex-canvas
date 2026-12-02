@@ -40,6 +40,8 @@ async function main() {
     const payload = raw ? JSON.parse(raw) : {};
     const body = JSON.stringify({
       conversationId: typeof payload?.conversationId === "string" ? payload.conversationId : null,
+      artifactDirectoryPath:
+        typeof payload?.artifactDirectoryPath === "string" ? payload.artifactDirectoryPath : null,
       terminationReason:
         typeof payload?.terminationReason === "string" ? payload.terminationReason : "NO_TOOL_CALL",
       fullyIdle: payload?.fullyIdle !== false

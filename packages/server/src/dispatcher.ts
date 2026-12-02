@@ -19,7 +19,7 @@ import type { BrainBridge } from "./brainBridge.js";
 
 const __dispDirname = path.dirname(fileURLToPath(import.meta.url));
 
-function resolveImpeccableRoot(): string {
+export function resolveImpeccableRoot(): string {
   const home = process.env.USERPROFILE || process.env.HOME || "";
   const pluginRoot = process.env.RIQUEX_PLUGIN_ROOT || "";
   const candidates = [
@@ -65,7 +65,7 @@ function formatMetricsCompact(ref: CuratedReferenceMatch): string | null {
   return parts.length > 0 ? parts.join(" | ") : null;
 }
 
-function formatCuratedReferencesBlock(
+export function formatCuratedReferencesBlock(
   refs: CuratedReferenceMatch[],
   mode: ReferenceMode = "inspire"
 ): string[] {
@@ -425,6 +425,7 @@ export class AntigravityDispatcher {
       sourcePrototype?: PrototypeMeta | null;
       targetPrototype?: PrototypeMeta | null;
       targetPrototypes?: PrototypeMeta[];
+      ambiguousCandidates?: PrototypeMeta[];
       attachments?: Array<{ name: string; filePath: string }>;
       curatedReferences?: CuratedReferenceMatch[];
       referenceMode?: ReferenceMode;
@@ -447,6 +448,7 @@ export class AntigravityDispatcher {
     const targetProto = targets[0] ?? null;
     const selectedProto = options?.selectedPrototype ?? null;
     const sourceProto = options?.sourcePrototype ?? null;
+    const ambiguousCandidates = options?.ambiguousCandidates ?? [];
     const activeProto = targetProto ?? selectedProto;
     const rawAttachments = options?.attachments ?? [];
     const rawCuratedReferences = options?.curatedReferences ?? [];
@@ -463,6 +465,9 @@ export class AntigravityDispatcher {
     if (useBridge && this.bridge && conversationId) {
       for (const tp of targets) {
         stagedTargetPaths.set(tp.id, await this.bridge.stagePrototype(conversationId, tp.id));
+      }
+      for (const cand of ambiguousCandidates) {
+        stagedTargetPaths.set(cand.id, await this.bridge.stagePrototype(conversationId, cand.id));
       }
     }
 
@@ -546,11 +551,14 @@ export class AntigravityDispatcher {
           : this.store.prototypesDir.replace(/\\/g, "/");
 
     const isMulti = targets.length > 1;
+    const isAmbiguous = !activeProto && ambiguousCandidates.length > 0;
     const headerLabel = isMulti
       ? `${targets.length} nuevos frames en paralelo`
       : targetProto
         ? "Nuevo frame"
-        : "Editar frame";
+        : isAmbiguous
+          ? "Editar o crear frame"
+          : "Editar frame";
 
     const lines: string[] = [
       `[Riquex Canvas — ${headerLabel}]`,
@@ -569,14 +577,25 @@ export class AntigravityDispatcher {
                 })`
             )
           ]
-        : activeProto && filePath
+        : isAmbiguous
           ? [
-              `Archivo: ${filePath}`,
-              `Viewport: ${activeProto.viewport} (${activeProto.width}x${activeProto.height}) · Modo: ${
-                activeProto.interactive === false ? "Estático (página completa visible)" : "Interactivo"
-              }`
+              `Frames existentes en esta conversación (${ambiguousCandidates.length}, ninguno seleccionado en el canvas):`,
+              ...ambiguousCandidates.map(
+                (cp, idx) =>
+                  `${idx + 1}. "${cp.title}" (\`${cp.id}\`, ${cp.viewport} ${cp.width}x${cp.height}, ${
+                    cp.interactive === false ? "Estático" : "Interactivo"
+                  }) → ${resolveTargetPath(cp)}`
+              ),
+              `Directorio para nuevo frame (solo si realmente pide uno nuevo): ${fallbackFramesDir}`
             ]
-          : [`Directorio: ${fallbackFramesDir}`]),
+          : activeProto && filePath
+            ? [
+                `Archivo: ${filePath}`,
+                `Viewport: ${activeProto.viewport} (${activeProto.width}x${activeProto.height}) · Modo: ${
+                  activeProto.interactive === false ? "Estático (página completa visible)" : "Interactivo"
+                }`
+              ]
+            : [`Directorio: ${fallbackFramesDir}`]),
       ...(sourceProto && sourceFilePath
         ? [
             `Frame base de referencia (NO lo modifiques, léelo con read_file): ${sourceFilePath} ("${sourceProto.title}")`
@@ -594,19 +613,21 @@ export class AntigravityDispatcher {
       ``,
       isMulti
         ? `Genera los ${targets.length} frames en paralelo en un mismo turno llamando múltiples \`write_file\` (Overwrite: true) en paralelo directamente desde esta conversación (NO delegues a subagentes \`self\` para evitar bloqueos de permisos en otro \`conversationId\`). Cada archivo es un HTML autocontenido (Tailwind v4 + Lucide + Chart.js locales inyectados automáticamente); cada loader del canvas desaparecerá al guardarse su archivo.`
-        : targetProto && filePath
-          ? `Escribe un único HTML autocontenido (Tailwind v4, \`<i data-lucide="...">\` para iconos y \`Chart.js\` si lleva gráficas; el canvas inyecta esos scripts locales automáticamente) en \`${filePath}\` usando \`write_file\` (Overwrite: true).${
-              targetProto.interactive === false
-                ? " Frame no interactivo: no hace falta JS interactivo, enfócate en el diseño visual completo de la página."
-                : ""
-            }${
-              hasFaithfulFullPage
-                ? " Referencia de página completa en MODO FIEL: reproduce TODAS las secciones del mapa con fidelidad visual, tipográfica y cromática completa (no recortes secciones por el límite v1)."
-                : " Mantén la v1 limpia y concisa (~120–240 líneas, sin SVGs inline largos ni datasets gigantes)."
-            }`
-          : filePath
-            ? `Aplica los cambios solicitados en \`${filePath}\` usando \`edit_file\` (o \`write_file\` solo si es un rediseño completo). El canvas recarga automáticamente al guardar.`
-            : `Guarda el diseño en \`${fallbackFramesDir}/<slug>/index.html\` con \`write_file\`.`
+        : isAmbiguous
+          ? `IMPORTANTE (consciente de editar vs. crear): el usuario no tenía ningún frame seleccionado al enviar este mensaje, pero la petición parece una modificación. Revisa el historial reciente y los frames existentes arriba: si está claro cuál corresponde, aplica \`edit_file\` sobre su archivo (NO crees un frame nuevo duplicado). Solo crea un nuevo archivo en \`${fallbackFramesDir}/<slug>/index.html\` si realmente pide una pantalla o variante nueva aparte. Si es genuinamente ambiguo entre varios frames, pregúntale brevemente cuál modificar antes de tocar nada.`
+          : targetProto && filePath
+            ? `Escribe un único HTML autocontenido (Tailwind v4, \`<i data-lucide="...">\` para iconos y \`Chart.js\` si lleva gráficas; el canvas inyecta esos scripts locales automáticamente) en \`${filePath}\` usando \`write_file\` (Overwrite: true).${
+                targetProto.interactive === false
+                  ? " Frame no interactivo: no hace falta JS interactivo, enfócate en el diseño visual completo de la página."
+                  : ""
+              }${
+                hasFaithfulFullPage
+                  ? " Referencia de página completa en MODO FIEL: reproduce TODAS las secciones del mapa con fidelidad visual, tipográfica y cromática completa (no recortes secciones por el límite v1)."
+                  : " Mantén la v1 limpia y concisa (~120–240 líneas, sin SVGs inline largos ni datasets gigantes)."
+              }`
+            : filePath
+              ? `Aplica los cambios solicitados en \`${filePath}\` usando \`edit_file\` (o \`write_file\` solo si es un rediseño completo). El canvas recarga automáticamente al guardar.`
+              : `Guarda el diseño en \`${fallbackFramesDir}/<slug>/index.html\` con \`write_file\`.`
     ];
 
     const title = activeProto ? `Canvas: ${activeProto.title}` : "Riquex Canvas";

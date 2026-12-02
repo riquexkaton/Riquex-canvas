@@ -1,19 +1,28 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  AppWindow,
   ArrowUp,
   Bookmark,
+  Check,
+  ChevronDown,
   ImagePlus,
   Layers,
   MessageSquareText,
   Monitor,
   MousePointerClick,
+  Plus,
   Smartphone,
   Wand2,
   X
 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
-import { IMPECCABLE_COMMANDS, type ImpeccableCommand } from "@riquex/shared";
+import {
+  IMPECCABLE_COMMANDS,
+  resolvePromptIntent,
+  type ImpeccableCommand,
+  type PromptIntentMode
+} from "@riquex/shared";
 import { useCanvasStore } from "../store/canvasStore";
 import { apiFetch } from "../lib/api";
 import { ConcaveCorner } from "./ConcaveCorner";
@@ -87,9 +96,9 @@ export function BottomPromptBar() {
 
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
-  const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
-  const [interactive, setInteractive] = useState(true);
-  const [editSelected, setEditSelected] = useState(true);
+  const [intentOverride, setIntentOverride] = useState<PromptIntentMode>("auto");
+  const [manualTargetId, setManualTargetId] = useState<string | null>(null);
+  const [targetMenuOpen, setTargetMenuOpen] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [sending, setSending] = useState(false);
   const [collapsedWidth, setCollapsedWidth] = useState(218);
@@ -113,10 +122,14 @@ export function BottomPromptBar() {
     references,
     pinnedReferenceIds,
     referenceMode,
+    viewport,
+    interactive,
     setActiveConversationId,
     togglePinnedReference,
     clearPinnedReferences,
     setReferenceMode,
+    setViewport,
+    setInteractive,
     linkPrototypeReference,
     setLauncherOpen,
     showToast
@@ -132,31 +145,43 @@ export function BottomPromptBar() {
       references: s.references,
       pinnedReferenceIds: s.pinnedReferenceIds,
       referenceMode: s.referenceMode,
+      viewport: s.promptViewport,
+      interactive: s.promptInteractive,
       setActiveConversationId: s.setActiveConversationId,
       togglePinnedReference: s.togglePinnedReference,
       clearPinnedReferences: s.clearPinnedReferences,
       setReferenceMode: s.setReferenceMode,
+      setViewport: s.setPromptViewport,
+      setInteractive: s.setPromptInteractive,
       linkPrototypeReference: s.linkPrototypeReference,
       setLauncherOpen: s.setLauncherOpen,
       showToast: s.showToast
     }))
   );
 
+  const linkedPrototypes = useMemo(
+    () =>
+      activeConversationId
+        ? prototypes.filter((p) => p.linkedConversationId === activeConversationId)
+        : [],
+    [prototypes, activeConversationId]
+  );
   const selectedProto =
     selectedPrototypeIds.length === 1
-      ? prototypes.find((p) => p.id === selectedPrototypeIds[0]) ?? null
+      ? linkedPrototypes.find((p) => p.id === selectedPrototypeIds[0]) ??
+        prototypes.find((p) => p.id === selectedPrototypeIds[0]) ??
+        null
       : null;
-  const linkedPrototypes = activeConversationId
-    ? prototypes.filter((p) => p.linkedConversationId === activeConversationId)
-    : [];
-  const activeForImpeccable = selectedProto ?? linkedPrototypes[0] ?? null;
 
   useEffect(() => {
-    setEditSelected(Boolean(selectedProto));
-  }, [selectedProto?.id]);
+    setIntentOverride("auto");
+    setManualTargetId(null);
+    setTargetMenuOpen(false);
+  }, [selectedProto?.id, activeConversationId]);
 
-  const targetProto = editSelected ? selectedProto : null;
-  const isPromptReady = Boolean(activeConversationId || agentapiAvailable);
+  useEffect(() => {
+    if (!launcherOpen) setTargetMenuOpen(false);
+  }, [launcherOpen]);
 
   const pinnedRefObjects = useMemo(
     () =>
@@ -165,6 +190,32 @@ export function BottomPromptBar() {
         .filter((r): r is NonNullable<typeof r> => Boolean(r)),
     [pinnedReferenceIds, references]
   );
+
+  const resolvedIntent = useMemo(
+    () =>
+      resolvePromptIntent({
+        prompt: text,
+        selectedPrototype: selectedProto,
+        conversationPrototypes: linkedPrototypes,
+        intentOverride,
+        explicitTargetPrototypeId: manualTargetId ?? selectedProto?.id ?? null,
+        hasAttachments: attachments.length > 0,
+        hasPinnedReferences: pinnedRefObjects.length > 0
+      }),
+    [
+      text,
+      selectedProto,
+      linkedPrototypes,
+      intentOverride,
+      manualTargetId,
+      attachments.length,
+      pinnedRefObjects.length
+    ]
+  );
+
+  const targetProto = resolvedIntent.action === "edit" ? resolvedIntent.targetPrototype : null;
+  const activeForImpeccable = targetProto ?? selectedProto ?? linkedPrototypes[0] ?? null;
+  const isPromptReady = Boolean(activeConversationId || agentapiAvailable);
 
   // Optional `/command` Impeccable autocomplete (runs ONLY when user types `/`)
   const trimmedStart = text.trimStart();
@@ -237,6 +288,9 @@ export function BottomPromptBar() {
     text,
     attachments.length,
     targetProto?.id,
+    resolvedIntent.action,
+    targetMenuOpen,
+    linkedPrototypes.length,
     pinnedRefObjects.length,
     matchingCommands.length
   ]);
@@ -279,6 +333,13 @@ export function BottomPromptBar() {
       return;
     }
     if (sending) return;
+    const prevText = text;
+    const targetId = activeForImpeccable?.id ?? null;
+    const targetConvId = activeForImpeccable?.linkedConversationId ?? activeConversationId;
+
+    setText("");
+    setTargetMenuOpen(false);
+    setLauncherOpen(false);
     setSending(true);
     try {
       const res = await apiFetch("api/impeccable/run", {
@@ -286,19 +347,21 @@ export function BottomPromptBar() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           command,
-          prototypeId: activeForImpeccable?.id ?? null,
-          conversationId: activeForImpeccable?.linkedConversationId ?? activeConversationId,
+          prototypeId: targetId,
+          conversationId: targetConvId,
           customPrompt: extraPrompt || undefined
         })
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.dispatched) {
-        setText("");
-        setLauncherOpen(false);
         showToast(`Impeccable /${command} enviado a Antigravity`, "success");
       } else {
+        setText((curr) => (curr ? curr : prevText));
         showToast(data.reason || "No se pudo ejecutar Impeccable.", "warn");
       }
+    } catch {
+      setText((curr) => (curr ? curr : prevText));
+      showToast("Error de red al ejecutar Impeccable.", "error");
     } finally {
       setSending(false);
     }
@@ -319,24 +382,47 @@ export function BottomPromptBar() {
       return;
     }
 
+    const prevText = text;
+    const prevAttachments = attachments;
+    const prevPinnedIds = [...pinnedReferenceIds];
+    const prevTargetTitle = targetProto?.title ?? null;
+    const effectiveSelectedId =
+      intentOverride === "edit"
+        ? manualTargetId ?? selectedProto?.id ?? targetProto?.id ?? null
+        : intentOverride === "create"
+          ? selectedProto?.id ?? null
+          : manualTargetId ?? selectedProto?.id ?? null;
+
+    const requestPayload = {
+      conversationId: activeConversationId,
+      prompt: trimmed,
+      viewport,
+      interactive,
+      intentMode: intentOverride,
+      useCuratedReferences,
+      pinnedReferenceIds: prevPinnedIds,
+      referenceMode,
+      selectedPrototypeId: effectiveSelectedId,
+      images: prevAttachments.map((a) => ({ name: a.name, dataUrl: a.dataUrl }))
+    };
+
+    // Instant reset & collapse on submit so the input never lingers while dispatching
+    setText("");
+    setAttachments([]);
+    setIntentOverride("auto");
+    setManualTargetId(null);
+    setTargetMenuOpen(false);
+    clearPinnedReferences();
+    setLauncherOpen(false);
+
     setSending(true);
     try {
       const res = await apiFetch("api/prompt", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          conversationId: activeConversationId,
-          prompt: trimmed,
-          viewport,
-          interactive,
-          useCuratedReferences,
-          pinnedReferenceIds,
-          referenceMode,
-          selectedPrototypeId: targetProto?.id ?? null,
-          images: attachments.map((a) => ({ name: a.name, dataUrl: a.dataUrl }))
-        })
+        body: JSON.stringify(requestPayload)
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.dispatched) {
         if (typeof data.conversationId === "string" && data.conversationId.trim()) {
           const nextConvId = data.conversationId.trim();
@@ -355,7 +441,7 @@ export function BottomPromptBar() {
           : data.prototype
             ? [data.prototype]
             : [];
-        const primaryPinnedId = pinnedReferenceIds[0] ?? null;
+        const primaryPinnedId = prevPinnedIds[0] ?? null;
         for (const created of createdList) {
           if (created && typeof created.id === "string") {
             useCanvasStore.getState().upsertPrototype(created);
@@ -367,25 +453,33 @@ export function BottomPromptBar() {
         if (createdList[0] && typeof createdList[0].id === "string") {
           useCanvasStore.getState().requestFocusPrototype(createdList[0].id);
         }
-        setText("");
-        setAttachments([]);
-        clearPinnedReferences();
-        setLauncherOpen(false);
+        const editedTitle =
+          (typeof data.targetPrototype?.title === "string" && data.targetPrototype.title) ||
+          prevTargetTitle ||
+          null;
         showToast(
           createdList.length > 1
             ? `Generando ${createdList.length} frames en paralelo…`
             : createdList.length === 1
               ? "Generando nuevo frame…"
-              : targetProto
-                ? `Editando "${targetProto.title}"…`
-                : "Generando nuevo frame…",
+              : data.action === "ambiguous"
+                ? "Enviado a Antigravity (identificando frame objetivo)…"
+                : editedTitle
+                  ? `Editando "${editedTitle}"…`
+                  : "Enviado a Antigravity…",
           "success"
         );
       } else if (data.cancelled) {
         // Already cancelled via the Detener button during the grace window
       } else {
+        setText((curr) => (curr ? curr : prevText));
+        setAttachments((curr) => (curr.length > 0 ? curr : prevAttachments));
         showToast(data.reason || "No se pudo enviar el mensaje.", "warn");
       }
+    } catch {
+      setText((curr) => (curr ? curr : prevText));
+      setAttachments((curr) => (curr.length > 0 ? curr : prevAttachments));
+      showToast("Error de red al enviar el mensaje.", "error");
     } finally {
       setSending(false);
     }
@@ -643,19 +737,119 @@ export function BottomPromptBar() {
                         e.preventDefault();
                         void handleSubmit();
                       } else if (e.key === "Escape") {
-                        setLauncherOpen(false);
+                        if (targetMenuOpen) {
+                          setTargetMenuOpen(false);
+                        } else {
+                          setLauncherOpen(false);
+                        }
                       }
                     }}
                     placeholder={
                       targetProto
                         ? `¿Qué quieres cambiar en "${targetProto.title}"? (o usa /polish, /audit)…`
-                        : "Describe la página o dashboard (puedes pegar imágenes o usar /comandos)…"
+                        : linkedPrototypes.length > 0
+                          ? "Describe un cambio (detecta el frame) o pide crear un nuevo diseño…"
+                          : "Describe la página o dashboard (puedes pegar imágenes o usar /comandos)…"
                     }
                     className="w-full resize-none bg-transparent text-[12.5px] leading-relaxed text-[var(--cs-ink)] placeholder-[var(--cs-ink-3)] outline-none"
                   />
 
+                  {/* Inline disambiguation strip when user types an edit with 2+ frames and none selected */}
+                  {resolvedIntent.action === "ambiguous" &&
+                    !targetMenuOpen &&
+                    resolvedIntent.candidatePrototypes.length > 1 && (
+                      <div className="os-squircle flex flex-wrap items-center gap-1.5 rounded-[16px] bg-[var(--cs-surface)] px-2.5 py-2">
+                        <span className="text-[10.5px] font-medium text-[var(--cs-ink-2)]">
+                          ¿Qué frame modificar?
+                        </span>
+                        {resolvedIntent.candidatePrototypes.slice(0, 5).map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => {
+                              setManualTargetId(p.id);
+                              setIntentOverride("edit");
+                              textareaRef.current?.focus();
+                            }}
+                            className="inline-flex h-6 max-w-[170px] items-center gap-1 rounded-full bg-[var(--cs-surface-high)] px-2.5 text-[10.5px] font-medium text-[var(--cs-ink)] transition hover:bg-[var(--cs-secondary-container)] hover:text-[var(--cs-on-secondary)]"
+                          >
+                            <AppWindow className="h-2.5 w-2.5 shrink-0 text-[var(--cs-primary)]" />
+                            <span className="truncate">{p.title}</span>
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setManualTargetId(null);
+                            setIntentOverride("create");
+                            textareaRef.current?.focus();
+                          }}
+                          className="inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-[10.5px] font-medium text-[var(--cs-ink-2)] transition hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                        >
+                          <Plus className="h-2.5 w-2.5 shrink-0" />
+                          <span>Nuevo frame</span>
+                        </button>
+                      </div>
+                    )}
+
+                  {/* Inline borderless target switcher (Edit existing frame vs Create new frame) */}
+                  {targetMenuOpen && linkedPrototypes.length > 0 && (
+                    <div className="os-squircle flex max-h-[168px] flex-col gap-0.5 overflow-y-auto rounded-[18px] bg-[var(--cs-surface-high)] p-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setManualTargetId(null);
+                          setIntentOverride("create");
+                          setTargetMenuOpen(false);
+                          textareaRef.current?.focus();
+                        }}
+                        className={`os-squircle flex items-center justify-between gap-2 rounded-[11px] px-2.5 py-1.5 text-left text-[11px] font-medium transition ${
+                          resolvedIntent.action === "create"
+                            ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
+                            : "text-[var(--cs-ink)] hover:bg-[var(--cs-surface-highest)]"
+                        }`}
+                      >
+                        <span className="flex items-center gap-2">
+                          <Plus className="h-3 w-3 shrink-0 text-[var(--cs-primary)]" />
+                          <span>Crear nuevo frame</span>
+                        </span>
+                        {resolvedIntent.action === "create" && <Check className="h-3 w-3 shrink-0" />}
+                      </button>
+
+                      {linkedPrototypes.map((p) => {
+                        const isTarget = resolvedIntent.action === "edit" && targetProto?.id === p.id;
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => {
+                              setManualTargetId(p.id);
+                              setIntentOverride("edit");
+                              setTargetMenuOpen(false);
+                              textareaRef.current?.focus();
+                            }}
+                            className={`os-squircle flex items-center justify-between gap-2 rounded-[11px] px-2.5 py-1.5 text-left text-[11px] font-medium transition ${
+                              isTarget
+                                ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
+                                : "text-[var(--cs-ink)] hover:bg-[var(--cs-surface-highest)]"
+                            }`}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <AppWindow className="h-3 w-3 shrink-0 text-[var(--cs-primary)]" />
+                              <span className="truncate">{p.title}</span>
+                              <span className="shrink-0 font-mono text-[9.5px] opacity-65">
+                                {p.viewport}
+                              </span>
+                            </span>
+                            {isTarget && <Check className="h-3 w-3 shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-1.5">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                       <input
                         ref={fileInputRef}
                         type="file"
@@ -679,73 +873,122 @@ export function BottomPromptBar() {
                       </Tooltip>
 
                       {targetProto ? (
-                        <div className="flex h-7 max-w-[230px] items-center gap-1 rounded-full bg-[var(--cs-secondary-container)] pl-2.5 pr-1 text-[11px] font-medium text-[var(--cs-on-secondary)]">
-                          <span className="truncate">Editando: {targetProto.title}</span>
+                        <div className="flex h-7 max-w-[260px] items-center gap-0.5 rounded-full bg-[var(--cs-secondary-container)] pl-2.5 pr-1 text-[11px] font-medium text-[var(--cs-on-secondary)]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (linkedPrototypes.length > 0) setTargetMenuOpen((v) => !v);
+                            }}
+                            title={resolvedIntent.reason}
+                            className="flex min-w-0 items-center gap-1"
+                          >
+                            <span className="truncate">Editando: {targetProto.title}</span>
+                            {resolvedIntent.autoDetected && (
+                              <span className="shrink-0 rounded-full bg-[var(--cs-primary)]/20 px-1.5 py-[1px] font-mono text-[9px] font-semibold">
+                                Auto
+                              </span>
+                            )}
+                            {linkedPrototypes.length > 1 && (
+                              <ChevronDown className="h-3 w-3 shrink-0 opacity-75" />
+                            )}
+                          </button>
                           <button
                             type="button"
                             title="Crear frame nuevo en vez de editar"
-                            onClick={() => setEditSelected(false)}
-                            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full hover:bg-black/15"
+                            onClick={() => {
+                              setManualTargetId(null);
+                              setIntentOverride("create");
+                              setTargetMenuOpen(false);
+                            }}
+                            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full hover:bg-[var(--cs-primary)]/20"
                           >
                             <X className="h-3 w-3" />
                           </button>
                         </div>
-                      ) : (
-                        <div className="flex items-center gap-0.5 rounded-full bg-[var(--cs-surface)] p-0.5">
-                          <button
-                            type="button"
-                            onClick={() => setViewport("desktop")}
-                            className={`flex h-6 items-center gap-1 rounded-full px-2 text-[10.5px] font-medium transition ${
-                              viewport === "desktop"
-                                ? "bg-[var(--cs-primary)] text-[var(--cs-on-primary)]"
-                                : "text-[var(--cs-ink-2)] hover:text-[var(--cs-ink)]"
-                            }`}
-                          >
-                            <Monitor className="h-3 w-3" />
-                            <span>Desktop</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setViewport("mobile")}
-                            className={`flex h-6 items-center gap-1 rounded-full px-2 text-[10.5px] font-medium transition ${
-                              viewport === "mobile"
-                                ? "bg-[var(--cs-primary)] text-[var(--cs-on-primary)]"
-                                : "text-[var(--cs-ink-2)] hover:text-[var(--cs-ink)]"
-                            }`}
-                          >
-                            <Smartphone className="h-3 w-3" />
-                            <span>Mobile</span>
-                          </button>
-                        </div>
-                      )}
-
-                      {!targetProto && (
-                        <Tooltip
-                          label={interactive ? "Modo interactivo" : "Modo estático (página completa)"}
-                          description={
-                            interactive
-                              ? "Viewport fijo con scroll e interacciones. Clic para cambiar a página completa."
-                              : "Muestra toda la página completa en el canvas sin scroll interno."
-                          }
-                          placement="top"
+                      ) : resolvedIntent.action === "ambiguous" ? (
+                        <button
+                          type="button"
+                          onClick={() => setTargetMenuOpen((v) => !v)}
+                          className="flex h-7 items-center gap-1.5 rounded-full bg-[var(--cs-secondary-container)] px-2.5 text-[11px] font-medium text-[var(--cs-on-secondary)] transition hover:brightness-105"
                         >
-                          <button
-                            type="button"
-                            onClick={() => setInteractive((v) => !v)}
-                            className={`flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[10.5px] font-medium transition ${
+                          <AppWindow className="h-3 w-3 shrink-0" />
+                          <span>Elegir frame</span>
+                          <ChevronDown className="h-3 w-3 shrink-0 opacity-80" />
+                        </button>
+                      ) : (
+                        <>
+                          {linkedPrototypes.length > 0 && (
+                            <Tooltip
+                              label="Destino: crear nuevo frame"
+                              description="Clic para cambiar y editar un frame existente"
+                              placement="top"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => setTargetMenuOpen((v) => !v)}
+                                className="flex h-7 items-center gap-1 rounded-full bg-[var(--cs-surface)] px-2.5 text-[10.5px] font-medium text-[var(--cs-ink-2)] transition hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                              >
+                                <Plus className="h-3 w-3 text-[var(--cs-primary)]" />
+                                <span>Nuevo</span>
+                                <ChevronDown className="h-3 w-3 opacity-70" />
+                              </button>
+                            </Tooltip>
+                          )}
+
+                          <div className="flex items-center gap-0.5 rounded-full bg-[var(--cs-surface)] p-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setViewport("desktop")}
+                              className={`flex h-6 items-center gap-1 rounded-full px-2 text-[10.5px] font-medium transition ${
+                                viewport === "desktop"
+                                  ? "bg-[var(--cs-primary)] text-[var(--cs-on-primary)]"
+                                  : "text-[var(--cs-ink-2)] hover:text-[var(--cs-ink)]"
+                              }`}
+                            >
+                              <Monitor className="h-3 w-3" />
+                              <span>Desktop</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setViewport("mobile")}
+                              className={`flex h-6 items-center gap-1 rounded-full px-2 text-[10.5px] font-medium transition ${
+                                viewport === "mobile"
+                                  ? "bg-[var(--cs-primary)] text-[var(--cs-on-primary)]"
+                                  : "text-[var(--cs-ink-2)] hover:text-[var(--cs-ink)]"
+                              }`}
+                            >
+                              <Smartphone className="h-3 w-3" />
+                              <span>Mobile</span>
+                            </button>
+                          </div>
+
+                          <Tooltip
+                            label={interactive ? "Modo interactivo" : "Modo estático (página completa)"}
+                            description={
                               interactive
-                                ? "bg-[var(--cs-surface)] text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
-                                : "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
-                            }`}
+                                ? "Viewport fijo con scroll e interacciones. Clic para cambiar a página completa."
+                                : "Muestra toda la página completa en el canvas sin scroll interno."
+                            }
+                            placement="top"
                           >
-                            {interactive ? (
-                              <MousePointerClick className="h-3 w-3" />
-                            ) : (
-                              <Layers className="h-3 w-3" />
-                            )}
-                            <span>{interactive ? "Interactivo" : "Estático"}</span>
-                          </button>
-                        </Tooltip>
+                            <button
+                              type="button"
+                              onClick={() => setInteractive(!interactive)}
+                              className={`flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[10.5px] font-medium transition ${
+                                interactive
+                                  ? "bg-[var(--cs-surface)] text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                                  : "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
+                              }`}
+                            >
+                              {interactive ? (
+                                <MousePointerClick className="h-3 w-3" />
+                              ) : (
+                                <Layers className="h-3 w-3" />
+                              )}
+                              <span>{interactive ? "Interactivo" : "Estático"}</span>
+                            </button>
+                          </Tooltip>
+                        </>
                       )}
                     </div>
 

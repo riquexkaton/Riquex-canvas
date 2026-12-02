@@ -1,5 +1,12 @@
 {
   "riquex-canvas-sync": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/on-pre-invocation.mjs",
+        "timeout": 4
+      }
+    ],
     "Stop": [
       {
         "type": "command",

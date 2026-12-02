@@ -1,13 +1,15 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import chokidar from "chokidar";
-import { WsEvent } from "@riquex/shared";
-import { CanvasStore, detectInteractiveFromHtml } from "./store.js";
+import { VIEWPORT_DIMENSIONS, WsEvent } from "@riquex/shared";
+import { CanvasStore, detectPrototypeMetaFromHtml } from "./store.js";
 
 export type PrototypeSuppressScope = "all" | "meta";
 
 const suppressedPrototypes = new Map<string, number>();
 const cancelledPrototypes = new Map<string, number>();
+const activeDebounceMap = new Map<string, NodeJS.Timeout>();
+const activePendingFilesMap = new Map<string, Set<string>>();
 let suppressedSettingsUntil = 0;
 let suppressedCommentsUntil = 0;
 
@@ -54,7 +56,7 @@ export function clearPrototypeCancelled(prototypeId: string): void {
   cancelledPrototypes.delete(prototypeId);
 }
 
-function isPrototypeCancelled(prototypeId: string): boolean {
+export function isPrototypeCancelled(prototypeId: string): boolean {
   const until = cancelledPrototypes.get(prototypeId);
   if (!until) return false;
   if (Date.now() > until) {
@@ -64,16 +66,27 @@ function isPrototypeCancelled(prototypeId: string): boolean {
   return true;
 }
 
+export function clearPendingWatcherEvents(prototypeId: string): void {
+  const existingTimer = activeDebounceMap.get(prototypeId);
+  if (existingTimer) {
+    clearTimeout(existingTimer);
+    activeDebounceMap.delete(prototypeId);
+  }
+  activePendingFilesMap.delete(prototypeId);
+}
+
 export function startPrototypeWatcher(
   store: CanvasStore,
   broadcast: (event: WsEvent) => void,
   options?: {
     uiDistDir?: string;
     getActiveConversationId?: () => string | null;
+    onPrototypeDirDeleted?: (prototypeId: string) => void;
+    onPrototypeChanged?: (prototypeId: string, linkedConversationId: string | null) => void;
   }
 ) {
-  const debounceMap = new Map<string, NodeJS.Timeout>();
-  const pendingFilesMap = new Map<string, Set<string>>();
+  const debounceMap = activeDebounceMap;
+  const pendingFilesMap = activePendingFilesMap;
   let uiReloadTimer: NodeJS.Timeout | null = null;
   let settingsTimer: NodeJS.Timeout | null = null;
   let commentsTimer: NodeJS.Timeout | null = null;
@@ -162,11 +175,17 @@ export function startPrototypeWatcher(
         pendingFilesMap.delete(prototypeId);
         if (changedFiles.length === 0) return;
 
+        if (isPrototypeCancelled(prototypeId)) {
+          void fs.rm(store.prototypeDir(prototypeId), { recursive: true, force: true }).catch(() => {});
+          return;
+        }
+
         const nonMetaFiles = changedFiles.filter((f) => path.basename(f) !== "prototype.json");
         if (nonMetaFiles.length === 0) {
           const meta = await store.getPrototype(prototypeId);
           if (meta) {
             broadcast({ type: "prototype:updated", prototype: meta });
+            options?.onPrototypeChanged?.(prototypeId, meta.linkedConversationId ?? null);
           }
           return;
         }
@@ -192,14 +211,42 @@ export function startPrototypeWatcher(
           const isLoader = snippet.includes('data-rq-loader="true"');
 
           if (!isLoader) {
-            const patch: Partial<Pick<typeof meta, "generationStatus" | "generationLabel" | "interactive">> = {};
+            const patch: Partial<
+              Pick<
+                typeof meta,
+                | "generationStatus"
+                | "generationLabel"
+                | "interactive"
+                | "viewport"
+                | "width"
+                | "height"
+                | "title"
+              >
+            > = {};
             if (meta.generationStatus === "generating") {
               patch.generationStatus = "ready";
               patch.generationLabel = undefined;
             }
-            const detectedInteractive = detectInteractiveFromHtml(snippet);
-            if (detectedInteractive !== undefined && detectedInteractive !== meta.interactive) {
-              patch.interactive = detectedInteractive;
+            const detected = detectPrototypeMetaFromHtml(snippet);
+            if (detected.interactive !== undefined && detected.interactive !== meta.interactive) {
+              patch.interactive = detected.interactive;
+            }
+            if (detected.viewport && detected.viewport !== meta.viewport) {
+              patch.viewport = detected.viewport;
+              if (detected.viewport !== "custom") {
+                const dims = VIEWPORT_DIMENSIONS[detected.viewport];
+                patch.width = detected.width ?? dims.width;
+                patch.height = detected.height ?? dims.height;
+              }
+            }
+            if (detected.width !== undefined && detected.width !== meta.width) {
+              patch.width = detected.width;
+            }
+            if (detected.height !== undefined && detected.height !== meta.height) {
+              patch.height = detected.height;
+            }
+            if (detected.explicitTitle && detected.explicitTitle !== meta.title) {
+              patch.title = detected.explicitTitle;
             }
             if (Object.keys(patch).length > 0) {
               suppressPrototypeWatcher(prototypeId, 400, "meta");
@@ -217,6 +264,7 @@ export function startPrototypeWatcher(
         }
 
         broadcast({ type: "prototype:updated", prototype: meta });
+        options?.onPrototypeChanged?.(prototypeId, meta.linkedConversationId ?? null);
         if (isNewDir) {
           broadcast({ type: "canvas:focus", prototypeId });
         }
@@ -236,6 +284,8 @@ export function startPrototypeWatcher(
   watcher.on("unlinkDir", (dirPath: string) => {
     const rel = path.relative(store.prototypesDir, path.resolve(dirPath));
     if (!rel || rel.startsWith("..") || rel.includes(path.sep)) return;
+    clearPendingWatcherEvents(rel);
+    options?.onPrototypeDirDeleted?.(rel);
     broadcast({ type: "prototype:deleted", prototypeId: rel });
   });
 

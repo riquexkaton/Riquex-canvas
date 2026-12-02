@@ -10,26 +10,40 @@ import {
   CreateCommentInputSchema,
   CreatePrototypeInputSchema,
   ExtractUrlInputSchema,
+  IMPECCABLE_COMMANDS,
   ImpeccableRunInputSchema,
+  PromptIntentModeSchema,
   ReferenceModeSchema,
   SaveFullPageReferenceInputSchema,
   SaveReferenceInputSchema,
   SearchReferencesInputSchema,
+  UiContextPayload,
+  UiContextPayloadSchema,
   UpdateReferenceInputSchema,
   UploadReferenceInputSchema,
   VIEWPORT_DIMENSIONS,
   ViewportPresetSchema,
   VisualReviewModeSchema,
-  WsEvent
+  WsEvent,
+  detectImpeccableSlashCommand,
+  isCanvasPromptRelevant,
+  resolvePromptIntent,
+  shouldTriggerNativeCanvasLoader
 } from "@riquex/shared";
 import { buildSkeletonHtml, CanvasStore } from "./store.js";
-import { AntigravityDispatcher } from "./dispatcher.js";
-import { BrainBridge } from "./brainBridge.js";
+import {
+  AntigravityDispatcher,
+  formatCuratedReferencesBlock,
+  resolveImpeccableRoot
+} from "./dispatcher.js";
+import { BrainBridge, type ScratchActionRequest } from "./brainBridge.js";
 import { ReferenceLibraryRegistry } from "./references.js";
 import { captureLocalPreviewScreenshot, detectInstalledBrowser, inspectLocalPreview } from "./urlExtractor.js";
 import { registerPreviewRoutes } from "./preview.js";
 import {
+  clearPendingWatcherEvents,
   clearPrototypeCancelled,
+  isPrototypeCancelled,
   markPrototypeCancelled,
   startPrototypeWatcher,
   suppressCommentsWatcher,
@@ -99,6 +113,9 @@ const cancelledReviews = new Set<string>();
 const pendingPromptCancels = new Map<string, () => void>();
 const operationSafetyTimers = new Map<string, NodeJS.Timeout>();
 const operationPollIntervals = new Map<string, NodeJS.Timeout>();
+const uiContextByConversation = new Map<string, UiContextPayload>();
+const lastPreInvocationByConv = new Map<string, { input: string; contextHash: string }>();
+const nativePreCreatedSkeletonIds = new Set<string>();
 const curatingReferences = new Map<
   string,
   {
@@ -140,6 +157,7 @@ async function broadcastReferencesUpdate(opts?: {
     ...(opts?.updatedIds && opts.updatedIds.length > 0 ? { updatedIds: opts.updatedIds } : {}),
     ...(opts?.deletedIds && opts.deletedIds.length > 0 ? { deletedIds: opts.deletedIds } : {})
   });
+  void brainBridge.refreshWatchedContexts().catch(() => {});
 }
 
 function armReferenceCurating(
@@ -352,8 +370,197 @@ function broadcast(event: WsEvent) {
   }
 }
 
+async function deletePrototypeCompletely(
+  id: string,
+  opts?: { markCancelledMs?: number; preferredConvId?: string | null }
+): Promise<boolean> {
+  const pendingAbort = pendingPromptCancels.get(id);
+  if (pendingAbort) pendingAbort();
+  cancelledReviews.add(id);
+  nativePreCreatedSkeletonIds.delete(id);
+  clearOperationSafetyTimer(id);
+  clearPendingWatcherEvents(id);
+
+  const existing = await store.getPrototype(id);
+  if (opts?.markCancelledMs || existing?.generationStatus === "generating") {
+    markPrototypeCancelled(id, opts?.markCancelledMs ?? 120_000);
+  }
+
+  const ok = await store.deletePrototype(id);
+  await brainBridge.removeStagedPrototype(id, [
+    opts?.preferredConvId,
+    existing?.linkedConversationId,
+    lastActiveConversationId,
+    serverConversationId
+  ]);
+
+  for (const [convId, ctx] of uiContextByConversation.entries()) {
+    if (ctx.selectedPrototypeIds.includes(id)) {
+      uiContextByConversation.set(convId, {
+        ...ctx,
+        selectedPrototypeIds: ctx.selectedPrototypeIds.filter((sid) => sid !== id)
+      });
+    }
+  }
+
+  broadcast({ type: "prototype:deleted", prototypeId: id });
+  return Boolean(existing || ok);
+}
+
+async function executeScratchActions(
+  conversationId: string,
+  actions: ScratchActionRequest[]
+): Promise<Record<string, unknown>> {
+  const results: Array<Record<string, unknown>> = [];
+
+  for (const act of actions) {
+    const type = act.action;
+    try {
+      if (type === "delete_frame" && act.prototypeId) {
+        const deleted = await deletePrototypeCompletely(act.prototypeId, {
+          preferredConvId: conversationId
+        });
+        results.push({ action: type, prototypeId: act.prototypeId, ok: deleted });
+      } else if (type === "rename_frame" && act.prototypeId && act.title?.trim()) {
+        const updated = await store.updatePrototype(act.prototypeId, { title: act.title.trim() });
+        if (updated) {
+          suppressPrototypeWatcher(act.prototypeId, 400, "meta");
+          broadcast({ type: "prototype:updated", prototype: updated });
+        }
+        results.push({ action: type, prototypeId: act.prototypeId, ok: Boolean(updated) });
+      } else if (type === "set_viewport" && act.prototypeId && act.viewport) {
+        const vp = ViewportPresetSchema.safeParse(act.viewport);
+        if (vp.success) {
+          const presetDims =
+            vp.data !== "custom" ? VIEWPORT_DIMENSIONS[vp.data] : { width: 1200, height: 780 };
+          const updated = await store.updatePrototype(act.prototypeId, {
+            viewport: vp.data,
+            width: typeof act.width === "number" && act.width >= 200 ? act.width : presetDims.width,
+            height:
+              typeof act.height === "number" && act.height >= 200 ? act.height : presetDims.height
+          });
+          if (updated) {
+            suppressPrototypeWatcher(act.prototypeId, 400, "meta");
+            broadcast({ type: "prototype:updated", prototype: updated });
+          }
+          results.push({ action: type, prototypeId: act.prototypeId, ok: Boolean(updated) });
+        } else {
+          results.push({ action: type, ok: false, error: "viewport inválido" });
+        }
+      } else if (
+        type === "set_interactive" &&
+        act.prototypeId &&
+        typeof act.interactive === "boolean"
+      ) {
+        const updated = await store.updatePrototype(act.prototypeId, {
+          interactive: act.interactive
+        });
+        if (updated) {
+          suppressPrototypeWatcher(act.prototypeId, 400, "meta");
+          broadcast({ type: "prototype:updated", prototype: updated });
+        }
+        results.push({ action: type, prototypeId: act.prototypeId, ok: Boolean(updated) });
+      } else if (type === "duplicate_frame" && act.prototypeId) {
+        const created = await store.duplicatePrototype(act.prototypeId, act.title?.trim() || undefined);
+        if (created) {
+          await brainBridge.stagePrototype(conversationId, created.id);
+          suppressPrototypeWatcher(created.id, 400);
+          broadcast({ type: "prototype:updated", prototype: created });
+          broadcast({ type: "canvas:focus", prototypeId: created.id });
+        }
+        results.push({
+          action: type,
+          prototypeId: act.prototypeId,
+          createdId: created?.id ?? null,
+          filePath: created
+            ? brainBridge.stagedFrameHtmlPath(conversationId, created.id).replace(/\\/g, "/")
+            : null,
+          ok: Boolean(created)
+        });
+      } else if (type === "resolve_comments") {
+        suppressCommentsWatcher();
+        const resolved = await store.resolveCommentsByFilter({
+          prototypeId: act.prototypeId,
+          commentIds: act.commentIds
+        });
+        for (const cm of resolved) {
+          broadcast({ type: "comment:updated", comment: cm });
+        }
+        results.push({ action: type, resolvedCount: resolved.length, ok: true });
+      } else if (type === "stage_reference" && act.referenceId) {
+        const refEntry = await references.getReference(act.referenceId);
+        if (!refEntry) {
+          results.push({ action: type, referenceId: act.referenceId, ok: false, error: "Referencia no encontrada" });
+        } else {
+          const staged = await brainBridge.stageReferenceEntryReadOnly(conversationId, refEntry);
+          results.push({
+            action: type,
+            referenceId: staged.id,
+            ok: true,
+            title: staged.title,
+            category: staged.category,
+            desktopImagePath: staged.desktopImagePath,
+            sectionImagePaths: staged.sectionImagePaths.slice(0, 6),
+            designTokensPath: staged.designTokensPath ?? null,
+            skeletonHtmlPath: staged.skeletonHtmlPath ?? null
+          });
+        }
+      } else if (type === "visual_review" && act.prototypeId) {
+        const proto = await store.getPrototype(act.prototypeId);
+        if (!proto) {
+          results.push({ action: type, prototypeId: act.prototypeId, ok: false, error: "Frame no encontrado" });
+        } else {
+          const report = await inspectLocalPreview({
+            url: `http://127.0.0.1:${port}/preview/${encodeURIComponent(proto.id)}/`,
+            outDir: store.capturesDir,
+            filePrefix: proto.id,
+            width: proto.width,
+            height: proto.height,
+            multiDevice: true,
+            viewportPreset: proto.viewport
+          });
+          const stagedShots = await Promise.all(
+            report.screenshots.map(async (s) => ({
+              label: s.label,
+              yStart: s.yStart,
+              yEnd: s.yEnd,
+              path: await brainBridge.stageCaptureFile(conversationId, proto.id, s.path)
+            }))
+          );
+          results.push({
+            action: type,
+            prototypeId: proto.id,
+            ok: true,
+            testedViewports: report.testedViewports,
+            findings: report.findings,
+            screenshots: stagedShots
+          });
+        }
+      } else {
+        results.push({ action: type, ok: false, error: "Acción desconocida o parámetros incompletos" });
+      }
+    } catch (err) {
+      results.push({
+        action: type,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err)
+      });
+    }
+  }
+
+  return { results };
+}
+
 const brainBridge = new BrainBridge(store, references, {
+  isPrototypeCancelled: (prototypeId) => isPrototypeCancelled(prototypeId),
+  getUiContext: (conversationId) => uiContextByConversation.get(conversationId) ?? null,
+  getServerPort: () => port,
   onFrameSynced: async ({ conversationId, prototypeId, relFile, stagedPath }) => {
+    if (isPrototypeCancelled(prototypeId)) {
+      await brainBridge.removeStagedPrototype(prototypeId, [conversationId]);
+      return;
+    }
+    nativePreCreatedSkeletonIds.delete(prototypeId);
     lastActiveConversationId = conversationId;
     const canonicalTarget = path.join(store.prototypeDir(prototypeId), ...relFile.split("/"));
     const isNewProto = !fs.existsSync(store.prototypeMetaPath(prototypeId));
@@ -361,7 +568,14 @@ const brainBridge = new BrainBridge(store, references, {
     await fs.promises.copyFile(stagedPath, canonicalTarget);
 
     if (isNewProto && relFile === "index.html") {
-      const meta = await store.getPrototype(prototypeId, conversationId);
+      const uiCtx = uiContextByConversation.get(conversationId);
+      const meta = await store.getPrototype(
+        prototypeId,
+        conversationId,
+        uiCtx
+          ? { viewport: uiCtx.promptViewport, interactive: uiCtx.promptInteractive }
+          : undefined
+      );
       if (meta) {
         broadcast({ type: "prototype:updated", prototype: meta });
         broadcast({ type: "canvas:focus", prototypeId });
@@ -375,7 +589,9 @@ const brainBridge = new BrainBridge(store, references, {
     clearReferenceCurating(referenceId);
     await references.syncFromDisk([referenceId]);
     await broadcastReferencesUpdate({ updatedIds: [referenceId] });
-  }
+  },
+  onActionRequested: async ({ conversationId, actions }) =>
+    executeScratchActions(conversationId, actions)
 });
 
 if (serverConversationId) {
@@ -490,6 +706,23 @@ app.get("/api/state", async (c) => {
   return c.json(await buildFullStatePayload());
 });
 
+// Live UI context sync so native Antigravity chat knows selected frame, pinned refs & prompt bar defaults
+app.post("/api/ui-context", async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const parsed = UiContextPayloadSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.flatten() }, 400);
+  }
+  const convId = parsed.data.conversationId.trim();
+  lastActiveConversationId = convId;
+  uiContextByConversation.set(convId, parsed.data);
+  if (brainBridge.isValidConversationId(convId)) {
+    await brainBridge.watchConversation(convId);
+    await brainBridge.writeContextFile(convId);
+  }
+  return c.json({ ok: true });
+});
+
 app.get("/api/settings", async (c) => {
   return c.json(await store.readSettings());
 });
@@ -522,10 +755,13 @@ app.post("/api/prototypes", async (c) => {
     lastActiveConversationId = parsed.data.linkedConversationId;
   }
   const proto = await store.createPrototype(parsed.data);
-  if (proto.linkedConversationId) {
-    void brainBridge.stagePrototype(proto.linkedConversationId, proto.id).catch(() => {});
-  }
   clearPrototypeCancelled(proto.id);
+  if (proto.linkedConversationId) {
+    void brainBridge
+      .stagePrototype(proto.linkedConversationId, proto.id)
+      .then(() => brainBridge.writeContextFile(proto.linkedConversationId))
+      .catch(() => {});
+  }
   suppressPrototypeWatcher(proto.id, 400);
   broadcast({ type: "prototype:updated", prototype: proto });
   broadcast({ type: "canvas:focus", prototypeId: proto.id });
@@ -550,6 +786,9 @@ app.patch("/api/prototypes/:id", async (c) => {
   if (!updated) return c.json({ error: "Not found" }, 404);
   suppressPrototypeWatcher(id, 400, "meta");
   broadcast({ type: "prototype:updated", prototype: updated });
+  if (patch.title || patch.viewport || patch.width || patch.height) {
+    void brainBridge.refreshWatchedContexts(updated.linkedConversationId).catch(() => {});
+  }
   return c.json(updated);
 });
 
@@ -606,9 +845,8 @@ app.post("/api/prototypes/:id/duplicate", async (c) => {
 
 app.delete("/api/prototypes/:id", async (c) => {
   const id = c.req.param("id");
-  const ok = await store.deletePrototype(id);
+  const ok = await deletePrototypeCompletely(id);
   if (!ok) return c.json({ error: "Not found" }, 404);
-  broadcast({ type: "prototype:deleted", prototypeId: id });
   return c.json({ ok: true });
 });
 
@@ -620,17 +858,24 @@ app.post("/api/prototypes/:id/cancel", async (c) => {
     pendingAbort();
   }
   cancelledReviews.add(id);
+  nativePreCreatedSkeletonIds.delete(id);
   clearOperationSafetyTimer(id);
   const proto = await store.getPrototype(id);
-  if (!proto) return c.json({ ok: false, error: "Frame no encontrado" }, 404);
+  if (!proto) {
+    // Still ensure any leftover staged files are purged if already removed from canonical
+    markPrototypeCancelled(id, 120_000);
+    await brainBridge.removeStagedPrototype(id, [lastActiveConversationId, serverConversationId]);
+    return c.json({ ok: true, action: "deleted", abortedBeforeDispatch, prototypeId: id });
+  }
 
   const html = await fs.promises.readFile(store.prototypeHtmlPath(id), "utf-8").catch(() => "");
   const isNewSkeleton = html.includes('data-rq-loader="true"');
 
   if (isNewSkeleton) {
-    markPrototypeCancelled(id, 120_000);
-    await store.deletePrototype(id);
-    broadcast({ type: "prototype:deleted", prototypeId: id });
+    await deletePrototypeCompletely(id, {
+      markCancelledMs: 120_000,
+      preferredConvId: proto.linkedConversationId
+    });
     return c.json({
       ok: true,
       action: "deleted",
@@ -658,11 +903,335 @@ app.post("/api/prototypes/:id/cancel", async (c) => {
     }
   }
 
+  void brainBridge.refreshWatchedContexts(proto.linkedConversationId).catch(() => {});
+
   return c.json({
     ok: true,
     action: "stopped",
     abortedBeforeDispatch,
     prototype: reverted
+  });
+});
+
+// Lifecycle PreInvocation hook (runs before model call so native Antigravity chat gets live Canvas parity)
+app.post("/api/hooks/pre-invocation", async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const convId =
+    typeof body?.conversationId === "string" && body.conversationId.trim()
+      ? body.conversationId.trim()
+      : null;
+  const artifactDir =
+    typeof body?.artifactDirectoryPath === "string" && body.artifactDirectoryPath.trim()
+      ? body.artifactDirectoryPath.trim()
+      : null;
+  const lastUserInput = typeof body?.lastUserInput === "string" ? body.lastUserInput.trim() : "";
+
+  if (!convId || !brainBridge.isValidConversationId(convId)) {
+    return c.json({});
+  }
+
+  if (artifactDir) {
+    brainBridge.registerArtifactDir(convId, artifactDir);
+  }
+
+  // Skip injection if message was already structured by the extension's BottomPromptBar / dispatcher
+  if (lastUserInput.startsWith("[Riquex Canvas —")) {
+    lastActiveConversationId = convId;
+    await brainBridge.watchConversation(convId);
+    return c.json({});
+  }
+
+  const normalizedInputKey = lastUserInput.slice(0, 220);
+  const prevInjection = lastPreInvocationByConv.get(convId);
+  if (prevInjection && prevInjection.input === normalizedInputKey) {
+    return c.json({});
+  }
+
+  const allProtos = await store.listPrototypes();
+  const convProtos = allProtos.filter(
+    (p) => p.linkedConversationId === convId && !isPrototypeCancelled(p.id)
+  );
+  const uiCtx = uiContextByConversation.get(convId) ?? null;
+  const pinnedIds = uiCtx?.pinnedReferenceIds ?? [];
+
+  if (
+    !isCanvasPromptRelevant(lastUserInput, {
+      hasFrames: convProtos.length > 0,
+      hasPinnedReferences: pinnedIds.length > 0
+    })
+  ) {
+    return c.json({});
+  }
+
+  lastActiveConversationId = convId;
+  await brainBridge.watchConversation(convId);
+  await brainBridge.writeContextFile(convId);
+
+  const selectedId =
+    uiCtx?.selectedPrototypeIds?.length === 1 ? uiCtx.selectedPrototypeIds[0] : null;
+  const selectedPrototype = selectedId
+    ? convProtos.find((p) => p.id === selectedId) ?? null
+    : null;
+  const framesDir = brainBridge.framesDir(convId).replace(/\\/g, "/");
+  const actionFile = brainBridge.actionFilePath(convId).replace(/\\/g, "/");
+  const allComments = await store.listComments();
+
+  // Check if user invoked an Impeccable /command directly in native Antigravity chat
+  const slashCmd = detectImpeccableSlashCommand(lastUserInput);
+  if (slashCmd) {
+    const cmdInfo =
+      IMPECCABLE_COMMANDS.find((cmd) => cmd.id === slashCmd.command) ?? IMPECCABLE_COMMANDS[0];
+    const targetProto = selectedPrototype ?? convProtos[0] ?? null;
+    const isReadOnlyCmd =
+      slashCmd.command === "audit" ||
+      slashCmd.command === "critique" ||
+      slashCmd.command === "fix-slop";
+    if (targetProto) {
+      const active = await store.updatePrototype(targetProto.id, {
+        generationStatus: "generating",
+        generationLabel: isReadOnlyCmd
+          ? `Auditando /${slashCmd.command}…`
+          : `Impeccable /${slashCmd.command}…`
+      });
+      if (active) {
+        suppressPrototypeWatcher(targetProto.id, 400, "meta");
+        broadcast({ type: "prototype:updated", prototype: active });
+        armOperationSafetyTimer(targetProto.id, isReadOnlyCmd ? 45_000 : 120_000, convId);
+      }
+    }
+    const rawSkillRoot = resolveImpeccableRoot();
+    const filesToStage = ["SKILL.md", `reference/${cmdInfo.referenceFile}`];
+    if (slashCmd.command === "fix-slop") {
+      filesToStage.push("reference/craft-floor.md");
+    }
+    const stagedSkill = await brainBridge.stageImpeccableFiles(convId, rawSkillRoot, filesToStage);
+    const skillMdPath = stagedSkill.files["SKILL.md"] ?? `${rawSkillRoot}/SKILL.md`;
+    const refPath =
+      stagedSkill.files[`reference/${cmdInfo.referenceFile}`] ??
+      `${rawSkillRoot}/reference/${cmdInfo.referenceFile}`;
+    const craftFloorPath =
+      stagedSkill.files["reference/craft-floor.md"] ?? `${rawSkillRoot}/reference/craft-floor.md`;
+    const filePath = targetProto
+      ? await brainBridge.stagePrototype(convId, targetProto.id)
+      : null;
+
+    const msgLines = [
+      `[Riquex Canvas — Contexto nativo: Impeccable /${slashCmd.command}]`,
+      `Skill: ${skillMdPath} | Referencia: ${refPath}${
+        slashCmd.command === "fix-slop" ? ` | Craft floor: ${craftFloorPath}` : ""
+      }`,
+      ...(targetProto && filePath
+        ? [
+            `Frame objetivo: "${targetProto.title}" (${targetProto.viewport} ${targetProto.width}x${targetProto.height}) → ${filePath}`
+          ]
+        : [`Directorio de frames: ${framesDir}`]),
+      `Lee las guías de Impeccable arriba en paralelo y aplica /${slashCmd.command}${
+        isReadOnlyCmd
+          ? " devolviendo el diagnóstico estructurado sin modificar el archivo todavía."
+          : slashCmd.command === "variants" && targetProto
+            ? ` creando 3 variantes en paralelo en ${framesDir}/${targetProto.id}-v1/index.html, -v2 y -v3.`
+            : " directamente sobre el archivo del frame con edit_file."
+      }`
+    ];
+
+    const slashMsg = msgLines.join("\n");
+    lastPreInvocationByConv.set(convId, { input: normalizedInputKey, contextHash: slashMsg });
+    return c.json({
+      injectSteps: [{ systemMessage: { systemMessage: slashMsg } }]
+    });
+  }
+
+  // Standard native chat prompt: resolve conscious edit vs create intent
+  const intent = resolvePromptIntent({
+    prompt: lastUserInput,
+    selectedPrototype,
+    conversationPrototypes: convProtos,
+    hasPinnedReferences: pinnedIds.length > 0
+  });
+
+  // Trigger live canvas loader (skeleton frame for creation, or Editando… overlay for edits)
+  const loaderAction = shouldTriggerNativeCanvasLoader(lastUserInput, intent);
+  const nativeCreatedTargets: Array<{ proto: (typeof convProtos)[number]; stagedPath: string }> =
+    [];
+
+  if (loaderAction === "edit" && intent.targetPrototype) {
+    const editing = await store.updatePrototype(intent.targetPrototype.id, {
+      generationStatus: "generating",
+      generationLabel: "Editando…"
+    });
+    if (editing) {
+      suppressPrototypeWatcher(editing.id, 400, "meta");
+      broadcast({ type: "prototype:updated", prototype: editing });
+      armOperationSafetyTimer(editing.id, 120_000, convId);
+    }
+  } else if (loaderAction === "create") {
+    const inferredViewport: "desktop" | "tablet" | "mobile" =
+      /\b(m[oó]vil|mobile|iphone|ios|android|pantalla\s+de\s+app|app\s+m[oó]vil)\b/i.test(
+        lastUserInput
+      )
+        ? "mobile"
+        : /\b(tablet|ipad)\b/i.test(lastUserInput)
+          ? "tablet"
+          : /\b(desktop|escritorio)\b/i.test(lastUserInput)
+            ? "desktop"
+            : intent.sourcePrototype && intent.sourcePrototype.viewport !== "custom"
+              ? intent.sourcePrototype.viewport
+              : uiCtx?.promptViewport ?? "desktop";
+    const dims = VIEWPORT_DIMENSIONS[inferredViewport];
+    const isStaticPrompt =
+      /\b(no\s+interactiv[oa]s?|est[aá]tic[oa]s?|sin\s+interacci[oó]n|sin\s+interactividad|non-?interactive|static\s+frame|p[aá]gina\s+completa\s+est[aá]tica)\b/i.test(
+        lastUserInput
+      );
+    const interactive = intent.wantsInteractiveDerived
+      ? true
+      : intent.wantsStaticDerived
+        ? false
+        : isStaticPrompt
+          ? false
+          : uiCtx?.promptInteractive ?? true;
+    const baseTitle =
+      (intent.wantsInteractiveDerived && intent.sourcePrototype
+        ? `${intent.sourcePrototype.title} (Interactivo)`.slice(0, 46)
+        : intent.wantsStaticDerived && intent.sourcePrototype
+          ? `${intent.sourcePrototype.title} (Estático)`.slice(0, 46)
+          : lastUserInput.split(/\r?\n/)[0].replace(/\s+/g, " ").slice(0, 42).trim()) ||
+      "Nuevo diseño";
+
+    const currentSettings = await store.readSettings();
+    const count = intent.requestedCount;
+    for (let i = 0; i < count; i++) {
+      const frameTitle = count > 1 ? `${baseTitle} (${i + 1}/${count})` : baseTitle;
+      const baseX =
+        intent.sourcePrototype && i === 0
+          ? intent.sourcePrototype.x + intent.sourcePrototype.width + 80
+          : undefined;
+      const baseY = intent.sourcePrototype ? intent.sourcePrototype.y : undefined;
+      const created = await store.createPrototype({
+        title: frameTitle,
+        description: lastUserInput.slice(0, 160),
+        html: buildSkeletonHtml(frameTitle, {
+          subtitle: "Generando diseño…",
+          viewport: inferredViewport,
+          accentHue: currentSettings.accentHue,
+          accentIntensity: currentSettings.accentIntensity
+        }),
+        viewport: inferredViewport,
+        interactive,
+        width: dims.width,
+        height: dims.height,
+        x: baseX,
+        y: baseY,
+        linkedConversationId: convId,
+        generationStatus: "generating",
+        generationLabel: "Generando…"
+      });
+      clearPrototypeCancelled(created.id);
+      nativePreCreatedSkeletonIds.add(created.id);
+      suppressPrototypeWatcher(created.id, 400);
+      const stagedPath = await brainBridge.stagePrototype(convId, created.id);
+      broadcast({ type: "prototype:updated", prototype: created });
+      nativeCreatedTargets.push({ proto: created, stagedPath });
+    }
+    if (nativeCreatedTargets.length > 0) {
+      broadcast({ type: "canvas:focus", prototypeId: nativeCreatedTargets[0].proto.id });
+    }
+  }
+
+  // Match pinned / curated references (same pipeline as extension BottomPromptBar)
+  const refsConfig = await references.readConfig();
+  const autoRefs = intent.action === "create" && refsConfig.useCuratedReferences;
+  const rawRefs =
+    autoRefs || pinnedIds.length > 0
+      ? await references.matchForPrompt({
+          prompt: lastUserInput,
+          pinnedReferenceIds: pinnedIds,
+          onlyPinned: !autoRefs && pinnedIds.length > 0,
+          limit: Math.max(2, pinnedIds.length)
+        })
+      : [];
+  const stagedRefs = await Promise.all(
+    rawRefs.map((r) => brainBridge.stageCuratedReferenceMatch(convId, r))
+  );
+  const referenceMode = uiCtx?.referenceMode ?? (pinnedIds.length > 0 ? "faithful" : "inspire");
+
+  const frameLines = await Promise.all(
+    convProtos.map(async (p, idx) => {
+      const stagedPath = await brainBridge.stagePrototype(convId, p.id);
+      const openComments = allComments.filter(
+        (cm) => cm.prototypeId === p.id && cm.status !== "resolved"
+      );
+      const selTag = selectedId === p.id ? " [SELECCIONADO]" : "";
+      const cmtTag =
+        openComments.length > 0 ? ` · ${openComments.length} comentario(s) abierto(s)` : "";
+      const base = `${idx + 1}. "${p.title}" (\`${p.id}\`, ${p.viewport} ${p.width}x${p.height}, ${
+        p.interactive === false ? "Estático" : "Interactivo"
+      })${selTag}${cmtTag} → ${stagedPath}`;
+      if (openComments.length > 0 && /comentario|comment|pin|nota/i.test(lastUserInput)) {
+        const details = openComments.map(
+          (cm) =>
+            `   - [${cm.id}] ${cm.body}${cm.dom?.selector ? ` (selector: \`${cm.dom.selector}\`)` : ""}`
+        );
+        return [base, ...details].join("\n");
+      }
+      return base;
+    })
+  );
+
+  const intentDirective = (() => {
+    if (intent.action === "edit" && intent.targetPrototype) {
+      const targetPath = brainBridge
+        .stagedFrameHtmlPath(convId, intent.targetPrototype.id)
+        .replace(/\\/g, "/");
+      return `Intención consciente: **MODIFICAR** "${intent.targetPrototype.title}" (\`${targetPath}\`) usando \`edit_file\`. NO crees un frame nuevo duplicado salvo que el usuario haya pedido explícitamente crear otro frame aparte.`;
+    }
+    if (intent.action === "ambiguous") {
+      return `Intención consciente: **AMBIGUA ENTRE FRAMES EXISTENTES**. La petición parece una edición, pero hay ${convProtos.length} frames y ninguno está seleccionado. Revisa el historial reciente: si está claro cuál corresponde, edítalo con \`edit_file\` (NO crees un duplicado). Si realmente pide un diseño aparte, créalo en \`${framesDir}/<slug>/index.html\`. Si es genuinamente ambiguo, pregunta brevemente cuál modificar antes de crear nada.`;
+    }
+    const sourceHint = intent.sourcePrototype
+      ? ` Frame base de referencia (léelo sin modificarlo): \`${brainBridge
+          .stagedFrameHtmlPath(convId, intent.sourcePrototype.id)
+          .replace(/\\/g, "/")}\`.`
+      : "";
+    if (nativeCreatedTargets.length === 1) {
+      const { proto, stagedPath } = nativeCreatedTargets[0];
+      return `Intención consciente: **CREAR** nuevo frame (loader activo ya abierto en el canvas).\nArchivo: ${stagedPath}\nViewport: ${proto.viewport} (${proto.width}x${proto.height}) · Modo: ${
+        proto.interactive === false ? "Estático (página completa)" : "Interactivo"
+      }\nEscribe el HTML autocontenido directamente en \`${stagedPath}\` con \`write_file\` (Overwrite: true) para reemplazar el loader en vivo (incluye \`<title>\`, \`<meta name="rq-viewport" content="${proto.viewport}" />\` y \`<meta name="rq-interactive" content="${proto.interactive !== false}" />\`).${sourceHint}`;
+    }
+    if (nativeCreatedTargets.length > 1) {
+      const list = nativeCreatedTargets
+        .map(
+          (t, i) =>
+            `${i + 1}. ${t.stagedPath} (${t.proto.viewport} ${t.proto.width}x${t.proto.height} · ${
+              t.proto.interactive === false ? "Estático" : "Interactivo"
+            })`
+        )
+        .join("\n");
+      return `Intención consciente: **CREAR ${nativeCreatedTargets.length} frames en paralelo** (loaders activos ya abiertos en el canvas):\n${list}\nEscribe todos en paralelo en un mismo turno con múltiples \`write_file\` (Overwrite: true) directamente en esas rutas.${sourceHint}`;
+    }
+    const defaultsHint = uiCtx
+      ? ` Defaults actuales de la barra: viewport=${uiCtx.promptViewport}, interactive=${uiCtx.promptInteractive}.`
+      : "";
+    return `Intención consciente: **CREAR** ${
+      intent.requestedCount > 1 ? `${intent.requestedCount} nuevos frames en paralelo` : "nuevo frame"
+    } en \`${framesDir}/<slug>/index.html\` con \`write_file\` (Overwrite: true). Incluye \`<title>\`, \`<meta name="rq-viewport" content="desktop|tablet|mobile" />\` y \`<meta name="rq-interactive" content="true|false" />\` en \`<head>\` según lo pedido.${sourceHint}${defaultsHint}`;
+  })();
+
+  const contextLines: string[] = [
+    `[Riquex Canvas — Contexto en vivo]`,
+    convProtos.length > 0
+      ? `Frames activos en este chat (${convProtos.length}):\n${frameLines.join("\n")}`
+      : `Frames activos en este chat: ninguno todavía (directorio: ${framesDir})`,
+    intentDirective,
+    `Acciones de canvas sin permisos (opcional, escribir JSON en \`${actionFile}\`): delete_frame, rename_frame, set_viewport, set_interactive, duplicate_frame, resolve_comments, stage_reference, visual_review.`,
+    ...formatCuratedReferencesBlock(stagedRefs, referenceMode)
+  ];
+
+  const contextMsg = contextLines.join("\n");
+  lastPreInvocationByConv.set(convId, { input: normalizedInputKey, contextHash: contextMsg });
+
+  return c.json({
+    injectSteps: [{ systemMessage: { systemMessage: contextMsg } }]
   });
 });
 
@@ -673,12 +1242,23 @@ app.post("/api/hooks/agent-stop", async (c) => {
     typeof body?.conversationId === "string" && body.conversationId.trim()
       ? body.conversationId.trim()
       : null;
+  const artifactDir =
+    typeof body?.artifactDirectoryPath === "string" && body.artifactDirectoryPath.trim()
+      ? body.artifactDirectoryPath.trim()
+      : null;
   const reason = typeof body?.terminationReason === "string" ? body.terminationReason : "NO_TOOL_CALL";
   const isAbortReason = reason === "USER_CANCELED" || reason === "ERROR";
 
   if (convId) {
     lastActiveConversationId = convId;
-    await brainBridge.syncConversation(convId);
+    lastPreInvocationByConv.delete(convId);
+    if (artifactDir) {
+      brainBridge.registerArtifactDir(convId, artifactDir);
+    }
+    await brainBridge.watchConversation(convId);
+    if (!isAbortReason) {
+      await brainBridge.syncConversation(convId);
+    }
   }
 
   const protos = await store.listPrototypes();
@@ -694,17 +1274,23 @@ app.post("/api/hooks/agent-stop", async (c) => {
     const isSkeleton = html.includes('data-rq-loader="true"');
 
     if (isSkeleton) {
-      if (isAbortReason) {
-        clearOperationSafetyTimer(proto.id);
-        await store.deletePrototype(proto.id);
-        broadcast({ type: "prototype:deleted", prototypeId: proto.id });
+      if (isAbortReason || nativePreCreatedSkeletonIds.has(proto.id)) {
+        await deletePrototypeCompletely(proto.id, {
+          markCancelledMs: isAbortReason ? 120_000 : undefined,
+          preferredConvId: convId ?? proto.linkedConversationId
+        });
         clearedCount++;
       }
       continue;
     }
 
+    nativePreCreatedSkeletonIds.delete(proto.id);
     const cleared = await clearNonSkeletonGenerating(proto.id);
     if (cleared) clearedCount++;
+  }
+
+  if (convId) {
+    await brainBridge.writeContextFile(convId);
   }
 
   if (isAbortReason) {
@@ -757,6 +1343,7 @@ app.post("/api/comments", async (c) => {
     autoDispatch: parsed.data.anchorType === "canvas" ? false : parsed.data.autoDispatch
   });
   broadcast({ type: "comment:created", comment });
+  void brainBridge.refreshWatchedContexts(comment.linkedConversationId).catch(() => {});
 
   let dispatchResult = null;
   if (
@@ -788,6 +1375,7 @@ app.patch("/api/comments/:id", async (c) => {
   });
   if (!updated) return c.json({ error: "Not found" }, 404);
   broadcast({ type: "comment:updated", comment: updated });
+  void brainBridge.refreshWatchedContexts(updated.linkedConversationId).catch(() => {});
 
   if (body.reply?.author === "user" && body.autoDispatch && updated.linkedConversationId) {
     void dispatcher.dispatchComment(updated.id);
@@ -817,6 +1405,7 @@ app.delete("/api/comments/:id", async (c) => {
   const ok = await store.deleteComment(id);
   if (!ok) return c.json({ error: "Not found" }, 404);
   broadcast({ type: "comment:deleted", commentId: id });
+  void brainBridge.refreshWatchedContexts().catch(() => {});
   return c.json({ ok: true });
 });
 
@@ -878,47 +1467,35 @@ app.post("/api/prompt", async (c) => {
     typeof body?.selectedPrototypeId === "string" && body.selectedPrototypeId.trim()
       ? body.selectedPrototypeId.trim()
       : null;
+  const parsedIntentMode = PromptIntentModeSchema.safeParse(body?.intentMode);
+  const intentOverride = parsedIntentMode.success ? parsedIntentMode.data : "auto";
   const requestedViewport = ViewportPresetSchema.safeParse(body?.viewport);
-  const selectedPrototype = selectedPrototypeId
-    ? await store.getPrototype(selectedPrototypeId)
-    : null;
 
-  const countMatch = prompt.match(
-    /\b([2-4]|dos|tres|cuatro)\s+(?:frames?|vistas?|pantallas?|versiones?|variantes?|dise[nñ]os?|propuestas?|opciones?|p[aá]ginas?)\b/i
-  );
-  const requestedCount = (() => {
-    if (!countMatch) return 1;
-    const t = countMatch[1].toLowerCase();
-    if (t === "dos" || t === "2") return 2;
-    if (t === "tres" || t === "3") return 3;
-    if (t === "cuatro" || t === "4") return 4;
-    return 1;
-  })();
+  const [selectedPrototype, allPrototypes] = await Promise.all([
+    selectedPrototypeId ? store.getPrototype(selectedPrototypeId) : Promise.resolve(null),
+    store.listPrototypes()
+  ]);
+  const conversationPrototypes = conversationId
+    ? allPrototypes.filter(
+        (p) => p.linkedConversationId === conversationId && !isPrototypeCancelled(p.id)
+      )
+    : [];
 
-  const wantsInteractiveDerived = Boolean(
-    selectedPrototype &&
-      selectedPrototype.interactive === false &&
-      /\b(interactiv[oa]s?|din[aá]mic[oa]s?)\b/i.test(prompt) &&
-      /\b(crea|genera|haz|versi[oó]n|vista|frame|prototipo|convierte|pasa)\b/i.test(prompt)
-  );
-  const wantsStaticDerived = Boolean(
-    selectedPrototype &&
-      selectedPrototype.interactive !== false &&
-      /\b(est[aá]tic[oa]s?|no\s+interactiv[oa]s?)\b/i.test(prompt) &&
-      /\b(crea|genera|haz|versi[oó]n|vista|frame)\b/i.test(prompt)
-  );
-  const wantsNewDerived =
-    wantsInteractiveDerived ||
-    wantsStaticDerived ||
-    Boolean(
-      selectedPrototype &&
-        (requestedCount > 1 ||
-          /\b(crea(me)?|genera(me)?|haz(me)?)\s+(un|una|otra|otro|nuev[oa])\s+(versi[oó]n|vista|variante|variaci[oó]n|frame|pantalla|propuesta|opci[oó]n)\b/i.test(
-            prompt
-          ))
-    );
+  const resolvedIntent = resolvePromptIntent({
+    prompt,
+    selectedPrototype,
+    conversationPrototypes,
+    intentOverride,
+    explicitTargetPrototypeId: selectedPrototypeId,
+    hasAttachments: attachments.length > 0,
+    hasPinnedReferences: pinnedReferenceIds.length > 0
+  });
 
-  const shouldCreateNew = !selectedPrototype || wantsNewDerived;
+  const shouldCreateNew = resolvedIntent.action === "create";
+  const effectiveEditPrototype =
+    resolvedIntent.action === "edit" ? resolvedIntent.targetPrototype : null;
+  const sourcePrototype = resolvedIntent.sourcePrototype;
+  const requestedCount = resolvedIntent.requestedCount;
 
   const refsConfig = await references.readConfig();
   const autoRefs = shouldCreateNew && (useCuratedReferences ?? refsConfig.useCuratedReferences);
@@ -938,8 +1515,8 @@ app.post("/api/prompt", async (c) => {
     const inferredViewport: "desktop" | "tablet" | "mobile" =
       requestedViewport.success && requestedViewport.data !== "custom"
         ? requestedViewport.data
-        : selectedPrototype && selectedPrototype.viewport !== "custom"
-          ? selectedPrototype.viewport
+        : sourcePrototype && sourcePrototype.viewport !== "custom"
+          ? sourcePrototype.viewport
           : /\b(m[oó]vil|mobile|iphone|ios|android|pantalla\s+de\s+app|app\s+m[oó]vil)\b/i.test(prompt)
             ? "mobile"
             : "desktop";
@@ -948,19 +1525,19 @@ app.post("/api/prompt", async (c) => {
       /\b(no\s+interactiv[oa]s?|est[aá]tic[oa]s?|sin\s+interacci[oó]n|sin\s+interactividad|non-?interactive|static\s+frame|p[aá]gina\s+completa\s+est[aá]tica)\b/i.test(
         prompt
       );
-    const interactive = wantsInteractiveDerived
+    const interactive = resolvedIntent.wantsInteractiveDerived
       ? true
-      : wantsStaticDerived
+      : resolvedIntent.wantsStaticDerived
         ? false
         : body?.interactive === false
           ? false
           : !isStaticPrompt;
     const baseTitle =
       (typeof body?.title === "string" && body.title.trim()) ||
-      (wantsInteractiveDerived && selectedPrototype
-        ? `${selectedPrototype.title} (Interactivo)`.slice(0, 46)
-        : wantsStaticDerived && selectedPrototype
-          ? `${selectedPrototype.title} (Estático)`.slice(0, 46)
+      (resolvedIntent.wantsInteractiveDerived && sourcePrototype
+        ? `${sourcePrototype.title} (Interactivo)`.slice(0, 46)
+        : resolvedIntent.wantsStaticDerived && sourcePrototype
+          ? `${sourcePrototype.title} (Estático)`.slice(0, 46)
           : prompt.split(/\r?\n/)[0].replace(/\s+/g, " ").slice(0, 42).trim() || "Nuevo diseño");
 
     for (let i = 0; i < requestedCount; i++) {
@@ -968,14 +1545,14 @@ app.post("/api/prompt", async (c) => {
       const baseX =
         typeof body?.x === "number"
           ? body.x + i * (dims.width + 80)
-          : selectedPrototype && i === 0
-            ? selectedPrototype.x + selectedPrototype.width + 80
+          : sourcePrototype && i === 0
+            ? sourcePrototype.x + sourcePrototype.width + 80
             : undefined;
       const baseY =
         typeof body?.y === "number"
           ? body.y
-          : selectedPrototype
-            ? selectedPrototype.y
+          : sourcePrototype
+            ? sourcePrototype.y
             : undefined;
 
       const currentSettings = await store.readSettings();
@@ -1013,15 +1590,17 @@ app.post("/api/prompt", async (c) => {
       );
       if (cancelledDuringGrace) {
         for (const tp of targetPrototypes) {
-          markPrototypeCancelled(tp.id, 120_000);
-          await store.deletePrototype(tp.id);
-          broadcast({ type: "prototype:deleted", prototypeId: tp.id });
+          await deletePrototypeCompletely(tp.id, {
+            markCancelledMs: 120_000,
+            preferredConvId: conversationId
+          });
         }
         return c.json(
           {
             dispatched: false,
             cancelled: true,
             abortedBeforeDispatch: true,
+            action: "create",
             prototype: null,
             prototypes: []
           },
@@ -1029,6 +1608,7 @@ app.post("/api/prompt", async (c) => {
         );
       }
       for (let i = 0; i < targetPrototypes.length; i++) {
+        if (isPrototypeCancelled(targetPrototypes[i].id)) continue;
         const gen = await store.updatePrototype(targetPrototypes[i].id, {
           generationLabel: "Generando…"
         });
@@ -1039,8 +1619,8 @@ app.post("/api/prompt", async (c) => {
         }
       }
     }
-  } else if (selectedPrototype) {
-    const editing = await store.updatePrototype(selectedPrototype.id, {
+  } else if (effectiveEditPrototype) {
+    const editing = await store.updatePrototype(effectiveEditPrototype.id, {
       generationStatus: "generating",
       generationLabel: "Editando…"
     });
@@ -1054,10 +1634,12 @@ app.post("/api/prompt", async (c) => {
     conversationId,
     prompt || "Usa las imágenes adjuntas como referencia visual.",
     {
-      selectedPrototype: shouldCreateNew ? null : selectedPrototype,
-      sourcePrototype: wantsNewDerived ? selectedPrototype : null,
+      selectedPrototype: effectiveEditPrototype,
+      sourcePrototype: shouldCreateNew ? sourcePrototype : null,
       targetPrototype: targetPrototypes[0] ?? null,
       targetPrototypes,
+      ambiguousCandidates:
+        resolvedIntent.action === "ambiguous" ? resolvedIntent.candidatePrototypes : [],
       attachments,
       curatedReferences,
       referenceMode
@@ -1072,32 +1654,55 @@ app.post("/api/prompt", async (c) => {
     });
   }
 
+  const survivingTargetPrototypes = [];
   if (targetPrototypes.length > 0) {
     if (!result.dispatched) {
       for (const tp of targetPrototypes) {
-        await store.deletePrototype(tp.id);
-        broadcast({ type: "prototype:deleted", prototypeId: tp.id });
+        await deletePrototypeCompletely(tp.id, { preferredConvId: conversationId });
       }
-      targetPrototypes.length = 0;
-    } else if (result.conversationId) {
-      lastActiveConversationId = result.conversationId;
-      for (let i = 0; i < targetPrototypes.length; i++) {
-        const tp = targetPrototypes[i];
-        if (result.conversationId !== tp.linkedConversationId) {
+    } else {
+      if (result.conversationId) {
+        lastActiveConversationId = result.conversationId;
+      }
+      for (const tp of targetPrototypes) {
+        if (isPrototypeCancelled(tp.id)) {
+          await deletePrototypeCompletely(tp.id, {
+            markCancelledMs: 120_000,
+            preferredConvId: result.conversationId ?? conversationId
+          });
+          continue;
+        }
+        const stillExists = await store.getPrototype(tp.id);
+        if (!stillExists) continue;
+        if (result.conversationId && result.conversationId !== stillExists.linkedConversationId) {
           const linked = await store.updatePrototype(tp.id, {
             linkedConversationId: result.conversationId
           });
           if (linked) {
-            targetPrototypes[i] = linked;
             suppressPrototypeWatcher(linked.id, 400, "meta");
             broadcast({ type: "prototype:updated", prototype: linked });
+            survivingTargetPrototypes.push(linked);
+            continue;
           }
         }
+        survivingTargetPrototypes.push(stillExists);
+      }
+      if (survivingTargetPrototypes.length === 0) {
+        return c.json(
+          {
+            dispatched: false,
+            cancelled: true,
+            action: "create",
+            prototype: null,
+            prototypes: []
+          },
+          200
+        );
       }
     }
-  } else if (selectedPrototype && !result.dispatched) {
-    clearOperationSafetyTimer(selectedPrototype.id);
-    const reverted = await store.updatePrototype(selectedPrototype.id, {
+  } else if (effectiveEditPrototype && !result.dispatched) {
+    clearOperationSafetyTimer(effectiveEditPrototype.id);
+    const reverted = await store.updatePrototype(effectiveEditPrototype.id, {
       generationStatus: "ready",
       generationLabel: undefined
     });
@@ -1105,16 +1710,26 @@ app.post("/api/prompt", async (c) => {
       suppressPrototypeWatcher(reverted.id, 400, "meta");
       broadcast({ type: "prototype:updated", prototype: reverted });
     }
-  } else if (selectedPrototype && result.dispatched) {
+  } else if (effectiveEditPrototype && result.dispatched) {
     armOperationSafetyTimer(
-      selectedPrototype.id,
+      effectiveEditPrototype.id,
       120_000,
-      result.conversationId ?? conversationId ?? selectedPrototype.linkedConversationId
+      result.conversationId ?? conversationId ?? effectiveEditPrototype.linkedConversationId
     );
   }
 
+  void brainBridge.refreshWatchedContexts(result.conversationId ?? conversationId).catch(() => {});
+
   return c.json(
-    { ...result, prototype: targetPrototypes[0] ?? null, prototypes: targetPrototypes },
+    {
+      ...result,
+      action: resolvedIntent.action,
+      autoDetected: resolvedIntent.autoDetected,
+      intentReason: resolvedIntent.reason,
+      targetPrototype: effectiveEditPrototype,
+      prototype: survivingTargetPrototypes[0] ?? null,
+      prototypes: survivingTargetPrototypes
+    },
     result.dispatched ? 200 : 409
   );
 });
@@ -1568,6 +2183,22 @@ app.get("/api/references/:id/image", async (c) => {
   });
 });
 
+app.post("/api/references/:id/stage", async (c) => {
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const convId =
+    (typeof body?.conversationId === "string" && body.conversationId.trim()) ||
+    c.req.query("conversationId")?.trim() ||
+    lastActiveConversationId;
+  if (!convId || !brainBridge.isValidConversationId(convId)) {
+    return c.json({ error: "conversationId inválido" }, 400);
+  }
+  const entry = await references.getReference(id);
+  if (!entry) return c.json({ error: "Referencia no encontrada" }, 404);
+  const staged = await brainBridge.stageReferenceEntryReadOnly(convId, entry);
+  return c.json({ ok: true, reference: staged });
+});
+
 app.delete("/api/references/:id", async (c) => {
   const id = c.req.param("id");
   const ok = await references.deleteReference(id);
@@ -1682,7 +2313,15 @@ if (fs.existsSync(uiDistDir)) {
 
 startPrototypeWatcher(store, broadcast, {
   uiDistDir: fs.existsSync(uiDistDir) ? uiDistDir : undefined,
-  getActiveConversationId: () => lastActiveConversationId
+  getActiveConversationId: () => lastActiveConversationId,
+  onPrototypeDirDeleted: (prototypeId) => {
+    void brainBridge
+      .removeStagedPrototype(prototypeId, [lastActiveConversationId, serverConversationId])
+      .catch(() => {});
+  },
+  onPrototypeChanged: (_prototypeId, linkedConversationId) => {
+    void brainBridge.refreshWatchedContexts(linkedConversationId).catch(() => {});
+  }
 });
 
 references.startWatcher((change) => {

@@ -151,15 +151,6 @@ export function useCanvasSocket() {
         .catch(() => {});
     };
 
-    const handleVisibilityOrFocus = () => {
-      if (disposed || document.visibilityState === "hidden") return;
-      if (Date.now() - lastResyncAt > 3000) {
-        hydrateHttp();
-      }
-    };
-    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
-    window.addEventListener("focus", handleVisibilityOrFocus);
-
     const syncHostConversation = () => {
       const hostConv = readHostConversationId();
       if (hostConv && useCanvasStore.getState().activeConversationId !== hostConv) {
@@ -168,17 +159,62 @@ export function useCanvasSocket() {
       }
     };
 
+    let uiContextTimer: number | null = null;
+    let lastUiContextJson = "";
+    const pushUiContext = () => {
+      if (disposed) return;
+      const state = useCanvasStore.getState();
+      const convId = readHostConversationId() || state.activeConversationId;
+      if (!convId) return;
+      const payload = JSON.stringify({
+        conversationId: convId,
+        selectedPrototypeIds: state.selectedPrototypeIds,
+        pinnedReferenceIds: state.pinnedReferenceIds,
+        referenceMode: state.referenceMode,
+        promptViewport: state.promptViewport,
+        promptInteractive: state.promptInteractive
+      });
+      if (payload === lastUiContextJson) return;
+      lastUiContextJson = payload;
+      void apiFetch("api/ui-context", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: payload
+      }).catch(() => {});
+    };
+    const scheduleUiContextPush = () => {
+      if (uiContextTimer !== null) window.clearTimeout(uiContextTimer);
+      uiContextTimer = window.setTimeout(() => {
+        uiContextTimer = null;
+        pushUiContext();
+      }, 120);
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (disposed || document.visibilityState === "hidden") return;
+      syncHostConversation();
+      if (Date.now() - lastResyncAt > 3000) {
+        hydrateHttp();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+    window.addEventListener("focus", handleVisibilityOrFocus);
+
     syncHostConversation();
     const hostSyncTimer = window.setTimeout(syncHostConversation, 250);
+    const hostPollTimer = window.setInterval(syncHostConversation, 1500);
     let lastKnownConvId = useCanvasStore.getState().activeConversationId;
     const unsubConv = useCanvasStore.subscribe((state) => {
       if (state.activeConversationId && state.activeConversationId !== lastKnownConvId) {
         lastKnownConvId = state.activeConversationId;
+        lastUiContextJson = "";
         hydrateHttp();
       }
+      scheduleUiContextPush();
     });
     hydrateHttp();
     refreshReferencesFromServer();
+    scheduleUiContextPush();
 
     const connectSse = () => {
       if (disposed) return;
@@ -338,6 +374,8 @@ export function useCanvasSocket() {
       disposed = true;
       unsubConv();
       clearTimeout(hostSyncTimer);
+      clearInterval(hostPollTimer);
+      if (uiContextTimer !== null) clearTimeout(uiContextTimer);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (pollTimer) clearInterval(pollTimer);
       es?.close();

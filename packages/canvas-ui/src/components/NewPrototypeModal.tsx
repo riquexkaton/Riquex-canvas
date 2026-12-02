@@ -61,6 +61,7 @@ export function NewPrototypeModal({ open, initialPos, onClose }: NewPrototypeMod
             prompt: brief.trim(),
             viewport,
             interactive,
+            intentMode: "create",
             x: initialPos?.x,
             y: initialPos?.y,
             conversationId: activeConversationId
