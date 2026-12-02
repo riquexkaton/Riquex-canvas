@@ -87,6 +87,7 @@ export interface BrainBridgeCallbacks {
     conversationId: string;
     actions: ScratchActionRequest[];
   }) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  resolvePrototypeId?: (conversationId: string, rawPrototypeId: string) => Promise<string> | string;
   isPrototypeCancelled?: (prototypeId: string) => boolean;
   getUiContext?: (conversationId: string) => UiContextPayload | null;
   getServerPort?: () => number;
@@ -678,51 +679,73 @@ export class BrainBridge {
     }
   }
 
+  async cleanupStagedAliasDir(conversationId: string, rawPrototypeId: string): Promise<void> {
+    if (!this.isValidConversationId(conversationId) || !isSafeSegment(rawPrototypeId)) return;
+    this.stagedHashes.delete(`${conversationId}:frames:${rawPrototypeId}`);
+    await fsp
+      .rm(path.join(this.framesDir(conversationId), rawPrototypeId), {
+        recursive: true,
+        force: true,
+        maxRetries: 3,
+        retryDelay: 60
+      })
+      .catch(() => {});
+  }
+
   private async syncFrameFileToCanonical(
     conversationId: string,
-    prototypeId: string,
+    rawPrototypeId: string,
     relFile: string,
     stagedPath: string
   ): Promise<void> {
-    if (!isSafeSegment(prototypeId)) return;
-
-    // Guard against resurrecting a cancelled frame whose turn finished late
-    if (this.callbacks.isPrototypeCancelled?.(prototypeId)) {
-      await fsp
-        .rm(path.join(this.framesDir(conversationId), prototypeId), {
-          recursive: true,
-          force: true
-        })
-        .catch(() => {});
-      return;
-    }
+    if (!isSafeSegment(rawPrototypeId)) return;
 
     const stagedBuf = await fsp.readFile(stagedPath).catch(() => null);
     if (!stagedBuf || stagedBuf.length === 0) return;
 
     if (relFile === "index.html") {
-      if (this.matchesStagedHash(conversationId, "frames", prototypeId, stagedBuf)) return;
+      if (this.matchesStagedHash(conversationId, "frames", rawPrototypeId, stagedBuf)) return;
       const text = stagedBuf.toString("utf-8");
       if (text.includes('data-rq-loader="true"')) return;
+    }
+
+    const resolvedId =
+      (await this.callbacks.resolvePrototypeId?.(conversationId, rawPrototypeId)) || rawPrototypeId;
+    const prototypeId = isSafeSegment(resolvedId) ? resolvedId : rawPrototypeId;
+
+    // Guard against resurrecting a cancelled frame whose turn finished late
+    if (
+      this.callbacks.isPrototypeCancelled?.(prototypeId) ||
+      (prototypeId !== rawPrototypeId && this.callbacks.isPrototypeCancelled?.(rawPrototypeId))
+    ) {
+      await this.cleanupStagedAliasDir(conversationId, rawPrototypeId);
+      if (prototypeId !== rawPrototypeId) {
+        await this.cleanupStagedAliasDir(conversationId, prototypeId);
+      }
+      return;
     }
 
     const canonicalTarget = path.join(this.store.prototypeDir(prototypeId), ...relFile.split("/"));
     const canonicalBuf = await fsp.readFile(canonicalTarget).catch(() => null);
     if (canonicalBuf && canonicalBuf.equals(stagedBuf)) {
       if (relFile === "index.html") {
-        this.recordStagedHash(conversationId, "frames", prototypeId, stagedBuf);
+        this.recordStagedHash(conversationId, "frames", rawPrototypeId, stagedBuf);
+        if (prototypeId !== rawPrototypeId) {
+          const canonicalStaged = this.stagedFrameHtmlPath(conversationId, prototypeId);
+          this.recordStagedHash(conversationId, "frames", prototypeId, stagedBuf);
+          await fsp.mkdir(path.dirname(canonicalStaged), { recursive: true });
+          await fsp.writeFile(canonicalStaged, stagedBuf).catch(() => {});
+        }
       }
       return;
     }
 
     // Re-check cancellation right before mirroring to canonical
     if (this.callbacks.isPrototypeCancelled?.(prototypeId)) {
-      await fsp
-        .rm(path.join(this.framesDir(conversationId), prototypeId), {
-          recursive: true,
-          force: true
-        })
-        .catch(() => {});
+      await this.cleanupStagedAliasDir(conversationId, rawPrototypeId);
+      if (prototypeId !== rawPrototypeId) {
+        await this.cleanupStagedAliasDir(conversationId, prototypeId);
+      }
       return;
     }
 
@@ -734,7 +757,13 @@ export class BrainBridge {
     });
 
     if (relFile === "index.html") {
-      this.recordStagedHash(conversationId, "frames", prototypeId, stagedBuf);
+      this.recordStagedHash(conversationId, "frames", rawPrototypeId, stagedBuf);
+      if (prototypeId !== rawPrototypeId) {
+        const canonicalStaged = this.stagedFrameHtmlPath(conversationId, prototypeId);
+        this.recordStagedHash(conversationId, "frames", prototypeId, stagedBuf);
+        await fsp.mkdir(path.dirname(canonicalStaged), { recursive: true });
+        await fsp.writeFile(canonicalStaged, stagedBuf).catch(() => {});
+      }
       await this.writeContextFile(conversationId).catch(() => {});
     }
   }

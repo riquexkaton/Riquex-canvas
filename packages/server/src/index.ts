@@ -117,6 +117,7 @@ const lastPreInvocationByConv = new Map<
   { input: string; initialNumSteps: number; timestamp: number }
 >();
 const nativePreCreatedSkeletonIds = new Set<string>();
+const scratchSlugAliases = new Map<string, string>();
 const dirtyWhileGenerating = new Set<string>();
 const standaloneQuietTimers = new Map<string, NodeJS.Timeout>();
 const activeCommentPrototypes = new Set<string>();
@@ -608,6 +609,11 @@ async function deletePrototypeCompletely(
   if (pendingAbort) pendingAbort();
   cancelledReviews.add(id);
   nativePreCreatedSkeletonIds.delete(id);
+  for (const [aliasKey, mappedId] of Array.from(scratchSlugAliases.entries())) {
+    if (mappedId === id) {
+      scratchSlugAliases.delete(aliasKey);
+    }
+  }
   dirtyWhileGenerating.delete(id);
   activeCommentPrototypes.delete(id);
   dirtyCommentPrototypes.delete(id);
@@ -673,8 +679,11 @@ async function executeScratchActions(
           .replace(/[^a-z0-9]+/g, "-")
           .replace(/^-+|-+$/g, "")
           .slice(0, 40);
-        const existingGenerating = cleanSlug
-          ? await store.getPrototype(cleanSlug)
+        const aliasedId = cleanSlug
+          ? scratchSlugAliases.get(`${conversationId}:${cleanSlug}`) ?? cleanSlug
+          : "";
+        const existingGenerating = aliasedId
+          ? await store.getPrototype(aliasedId)
           : null;
         const canReuseExisting = Boolean(
           existingGenerating &&
@@ -752,6 +761,13 @@ async function executeScratchActions(
         });
         clearPrototypeCancelled(created.id);
         nativePreCreatedSkeletonIds.add(created.id);
+        if (cleanSlug && created.id !== cleanSlug) {
+          scratchSlugAliases.set(`${conversationId}:${cleanSlug}`, created.id);
+        }
+        const rawActSlug = act.slug?.trim();
+        if (rawActSlug && rawActSlug !== created.id && rawActSlug !== cleanSlug) {
+          scratchSlugAliases.set(`${conversationId}:${rawActSlug}`, created.id);
+        }
         dirtyWhileGenerating.delete(created.id);
         suppressPrototypeWatcher(created.id, 400);
         const stagedPath = await brainBridge.stagePrototype(conversationId, created.id);
@@ -917,6 +933,29 @@ const brainBridge = new BrainBridge(store, references, {
   isPrototypeCancelled: (prototypeId) => isPrototypeCancelled(prototypeId),
   getUiContext: (conversationId) => uiContextByConversation.get(conversationId) ?? null,
   getServerPort: () => port,
+  resolvePrototypeId: async (conversationId, rawPrototypeId) => {
+    const aliasKey = `${conversationId}:${rawPrototypeId}`;
+    const mapped = scratchSlugAliases.get(aliasKey);
+    if (mapped) return mapped;
+
+    // Never allow a chat to overwrite a canonical frame that belongs to another conversation
+    const existing = await store.getPrototype(rawPrototypeId);
+    if (
+      existing &&
+      existing.linkedConversationId &&
+      existing.linkedConversationId !== conversationId
+    ) {
+      const all = await store.listPrototypes();
+      const ids = new Set(all.map((p) => p.id));
+      let suffix = 2;
+      while (ids.has(`${rawPrototypeId}-v${suffix}`)) suffix++;
+      const isolatedId = `${rawPrototypeId}-v${suffix}`;
+      scratchSlugAliases.set(aliasKey, isolatedId);
+      return isolatedId;
+    }
+
+    return rawPrototypeId;
+  },
   onFrameSynced: async ({ conversationId, prototypeId, relFile, stagedPath }) => {
     if (isPrototypeCancelled(prototypeId)) {
       await brainBridge.removeStagedPrototype(prototypeId, [conversationId]);
@@ -1611,6 +1650,15 @@ app.post("/api/hooks/agent-stop", async (c) => {
   }
 
   if (convId) {
+    const aliasPrefix = `${convId}:`;
+    for (const [key, mappedId] of Array.from(scratchSlugAliases.entries())) {
+      if (!key.startsWith(aliasPrefix)) continue;
+      const rawSlug = key.slice(aliasPrefix.length);
+      scratchSlugAliases.delete(key);
+      if (rawSlug && rawSlug !== mappedId) {
+        await brainBridge.cleanupStagedAliasDir(convId, rawSlug);
+      }
+    }
     await brainBridge.writeContextFile(convId);
   }
 
