@@ -9,7 +9,7 @@ import {
   shift,
   useFloating
 } from "@floating-ui/react";
-import { ArrowUp, Check, RotateCcw, Send, Trash2, X } from "lucide-react";
+import { ArrowUp, Check, Loader2, RotateCcw, Send, Trash2, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { CanvasComment } from "@riquex/shared";
 import { useCanvasStore } from "../store/canvasStore";
@@ -24,10 +24,14 @@ function statusMeta(status: CanvasComment["status"]): { label: string; className
         className: "bg-[var(--cs-primary)]/16 text-[var(--cs-primary)]"
       };
     case "in_progress":
-    case "queued":
       return {
         label: "Editando…",
         className: "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
+      };
+    case "queued":
+      return {
+        label: "En cola",
+        className: "bg-[var(--cs-surface)] text-[var(--cs-primary)]"
       };
     case "error":
       return {
@@ -255,9 +259,12 @@ export function CommentThreadPopover() {
             {/* Compact Header: Status + Quick Actions */}
             <div className="flex items-center justify-between gap-2">
               <span
-                className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold ${statusInfo.className}`}
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold ${statusInfo.className}`}
               >
-                {statusInfo.label}
+                {comment.status === "in_progress" && (
+                  <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[var(--cs-primary)]" />
+                )}
+                <span>{statusInfo.label}</span>
               </span>
 
               <div className="flex items-center gap-1">

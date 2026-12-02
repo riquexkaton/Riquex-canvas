@@ -165,15 +165,26 @@ export class AntigravityDispatcher {
   private store: CanvasStore;
   private onCommentChanged: (comment: CanvasComment) => void;
   private bridge?: BrainBridge;
+  private onPrototypeCommentDispatched?: (
+    prototypeId: string,
+    conversationId: string
+  ) => Promise<void> | void;
 
   constructor(
     store: CanvasStore,
     onCommentChanged: (comment: CanvasComment) => void,
-    bridge?: BrainBridge
+    bridge?: BrainBridge,
+    hooks?: {
+      onPrototypeCommentDispatched?: (
+        prototypeId: string,
+        conversationId: string
+      ) => Promise<void> | void;
+    }
   ) {
     this.store = store;
     this.onCommentChanged = onCommentChanged;
     this.bridge = bridge;
+    this.onPrototypeCommentDispatched = hooks?.onPrototypeCommentDispatched;
   }
 
   isAgentApiAvailable(): boolean {
@@ -388,6 +399,9 @@ export class AntigravityDispatcher {
         const title = prototype ? `Canvas: ${prototype.title}` : `Canvas: Comentario`;
 
         try {
+          if (prototype) {
+            await this.onPrototypeCommentDispatched?.(prototype.id, targetConversationId);
+          }
           await this.runAgentApi([
             "send-message",
             `--title=${title}`,
@@ -425,7 +439,10 @@ export class AntigravityDispatcher {
       sourcePrototype?: PrototypeMeta | null;
       targetPrototype?: PrototypeMeta | null;
       targetPrototypes?: PrototypeMeta[];
-      ambiguousCandidates?: PrototypeMeta[];
+      availablePrototypes?: PrototypeMeta[];
+      selectedHintId?: string | null;
+      defaultViewport?: "desktop" | "tablet" | "mobile";
+      defaultInteractive?: boolean;
       attachments?: Array<{ name: string; filePath: string }>;
       curatedReferences?: CuratedReferenceMatch[];
       referenceMode?: ReferenceMode;
@@ -448,7 +465,8 @@ export class AntigravityDispatcher {
     const targetProto = targets[0] ?? null;
     const selectedProto = options?.selectedPrototype ?? null;
     const sourceProto = options?.sourcePrototype ?? null;
-    const ambiguousCandidates = options?.ambiguousCandidates ?? [];
+    const availablePrototypes = options?.availablePrototypes ?? [];
+    const selectedHintId = options?.selectedHintId ?? null;
     const activeProto = targetProto ?? selectedProto;
     const rawAttachments = options?.attachments ?? [];
     const rawCuratedReferences = options?.curatedReferences ?? [];
@@ -466,8 +484,8 @@ export class AntigravityDispatcher {
       for (const tp of targets) {
         stagedTargetPaths.set(tp.id, await this.bridge.stagePrototype(conversationId, tp.id));
       }
-      for (const cand of ambiguousCandidates) {
-        stagedTargetPaths.set(cand.id, await this.bridge.stagePrototype(conversationId, cand.id));
+      for (const ap of availablePrototypes) {
+        stagedTargetPaths.set(ap.id, await this.bridge.stagePrototype(conversationId, ap.id));
       }
     }
 
@@ -549,16 +567,25 @@ export class AntigravityDispatcher {
         : useNewConvScratchHint
           ? `<Artifact Directory Path>/scratch/riquex-canvas/frames`
           : this.store.prototypesDir.replace(/\\/g, "/");
+    const actionFile =
+      useBridge && this.bridge && conversationId
+        ? this.bridge.actionFilePath(conversationId).replace(/\\/g, "/")
+        : useNewConvScratchHint
+          ? `<Artifact Directory Path>/scratch/riquex-canvas/action.json`
+          : null;
 
     const isMulti = targets.length > 1;
-    const isAmbiguous = !activeProto && ambiguousCandidates.length > 0;
+    const isAiDecides = !activeProto && availablePrototypes.length > 0;
     const headerLabel = isMulti
       ? `${targets.length} nuevos frames en paralelo`
       : targetProto
         ? "Nuevo frame"
-        : isAmbiguous
-          ? "Editar o crear frame"
+        : isAiDecides
+          ? "Decide crear o modificar"
           : "Editar frame";
+
+    const defVp = options?.defaultViewport ?? "desktop";
+    const defInteractive = options?.defaultInteractive !== false;
 
     const lines: string[] = [
       `[Riquex Canvas — ${headerLabel}]`,
@@ -577,20 +604,21 @@ export class AntigravityDispatcher {
                 })`
             )
           ]
-        : isAmbiguous
+        : isAiDecides
           ? [
-              `Frames existentes en esta conversación (${ambiguousCandidates.length}, ninguno seleccionado en el canvas):`,
-              ...ambiguousCandidates.map(
+              `Frames activos en esta conversación (${availablePrototypes.length}):`,
+              ...availablePrototypes.map(
                 (cp, idx) =>
                   `${idx + 1}. "${cp.title}" (\`${cp.id}\`, ${cp.viewport} ${cp.width}x${cp.height}, ${
                     cp.interactive === false ? "Estático" : "Interactivo"
-                  }) → ${resolveTargetPath(cp)}`
+                  })${selectedHintId === cp.id ? " [SELECCIONADO]" : ""} → ${resolveTargetPath(cp)}`
               ),
-              `Directorio para nuevo frame (solo si realmente pide uno nuevo): ${fallbackFramesDir}`
+              `Directorio para nuevo frame: ${fallbackFramesDir} (defaults barra: viewport=${defVp}, interactive=${defInteractive})`,
+              ...(actionFile ? [`Archivo de acciones/loaders: ${actionFile}`] : [])
             ]
           : activeProto && filePath
             ? [
-                `Archivo: ${filePath}`,
+                `Archivo${targetProto ? " (loader ya activo en el canvas — NO escribas start_create en action.json)" : " (loader ya activo en el canvas — NO escribas start_edit en action.json)"}: ${filePath}`,
                 `Viewport: ${activeProto.viewport} (${activeProto.width}x${activeProto.height}) · Modo: ${
                   activeProto.interactive === false ? "Estático (página completa visible)" : "Interactivo"
                 }`
@@ -612,11 +640,11 @@ export class AntigravityDispatcher {
       ...formatCuratedReferencesBlock(curatedReferences, referenceMode),
       ``,
       isMulti
-        ? `Genera los ${targets.length} frames en paralelo en un mismo turno llamando múltiples \`write_file\` (Overwrite: true) en paralelo directamente desde esta conversación (NO delegues a subagentes \`self\` para evitar bloqueos de permisos en otro \`conversationId\`). Cada archivo es un HTML autocontenido (Tailwind v4 + Lucide + Chart.js locales inyectados automáticamente); cada loader del canvas desaparecerá al guardarse su archivo.`
-        : isAmbiguous
-          ? `IMPORTANTE (consciente de editar vs. crear): el usuario no tenía ningún frame seleccionado al enviar este mensaje, pero la petición parece una modificación. Revisa el historial reciente y los frames existentes arriba: si está claro cuál corresponde, aplica \`edit_file\` sobre su archivo (NO crees un frame nuevo duplicado). Solo crea un nuevo archivo en \`${fallbackFramesDir}/<slug>/index.html\` si realmente pide una pantalla o variante nueva aparte. Si es genuinamente ambiguo entre varios frames, pregúntale brevemente cuál modificar antes de tocar nada.`
+        ? `Los ${targets.length} loaders ya están activos en el canvas (NO escribas \`start_create\` en \`action.json\`). Genera los ${targets.length} frames en paralelo en un mismo turno llamando múltiples \`write_file\` (Overwrite: true) en paralelo directamente desde esta conversación (NO delegues a subagentes \`self\` para evitar bloqueos de permisos en otro \`conversationId\`). Cada archivo es un HTML autocontenido (Tailwind v4 + Lucide + Chart.js locales inyectados automáticamente); cada loader del canvas desaparecerá al guardarse su archivo.`
+        : isAiDecides
+          ? `Flujo inteligente (tú decides):\n1. Determina qué quiere el usuario:\n   - **Si quiere CREAR frame(s) nuevo(s):** primero escribe en \`${actionFile ?? "action.json"}\` (Overwrite: true) \`{"action":"start_create","slug":"<slug-nuevo>","title":"<Título>","viewport":"${defVp}","interactive":${defInteractive}}\` (o un array para varios frames) para mostrar el loader al instante en el canvas; luego escribe el HTML autocontenido en \`${fallbackFramesDir}/<slug-nuevo>/index.html\` con \`write_file\` (Overwrite: true).\n   - **Si quiere MODIFICAR un frame existente:** escribe en \`${actionFile ?? "action.json"}\` \`{"action":"start_edit","prototypeId":"<id>","label":"Editando…"}\` en paralelo con \`read_file\` del frame para mostrar el loader en ese frame; luego aplica \`edit_file\` sobre su \`index.html\` (NO crees un frame duplicado).\n   - **Si es genuinamente ambiguo** entre varios frames sin pista en el historial, pregúntale brevemente cuál modificar sin tocar \`action.json\`.`
           : targetProto && filePath
-            ? `Escribe un único HTML autocontenido (Tailwind v4, \`<i data-lucide="...">\` para iconos y \`Chart.js\` si lleva gráficas; el canvas inyecta esos scripts locales automáticamente) en \`${filePath}\` usando \`write_file\` (Overwrite: true).${
+            ? `El loader de este frame ya está activo en el canvas (NO escribas \`start_create\` en \`action.json\` para este frame). Escribe directamente un único HTML autocontenido (Tailwind v4, \`<i data-lucide="...">\` para iconos y \`Chart.js\` si lleva gráficas; el canvas inyecta esos scripts locales automáticamente) en \`${filePath}\` usando \`write_file\` (Overwrite: true).${
                 targetProto.interactive === false
                   ? " Frame no interactivo: no hace falta JS interactivo, enfócate en el diseño visual completo de la página."
                   : ""
@@ -626,7 +654,7 @@ export class AntigravityDispatcher {
                   : " Mantén la v1 limpia y concisa (~120–240 líneas, sin SVGs inline largos ni datasets gigantes)."
               }`
             : filePath
-              ? `Aplica los cambios solicitados en \`${filePath}\` usando \`edit_file\` (o \`write_file\` solo si es un rediseño completo). El canvas recarga automáticamente al guardar.`
+              ? `El loader de edición ya está activo en el canvas (NO escribas \`start_edit\` en \`action.json\`). Aplica los cambios solicitados en \`${filePath}\` usando \`edit_file\` (o \`write_file\` solo si es un rediseño completo). El canvas recarga automáticamente al guardar.`
               : `Guarda el diseño en \`${fallbackFramesDir}/<slug>/index.html\` con \`write_file\`.`
     ];
 
@@ -683,6 +711,9 @@ export class AntigravityDispatcher {
     options?: {
       isNewFrame?: boolean;
       availablePrototypes?: PrototypeMeta[];
+      selectedHintId?: string | null;
+      defaultViewport?: "desktop" | "tablet" | "mobile";
+      defaultInteractive?: boolean;
     }
   ): Promise<DispatchResult> {
     const prototype = input.prototypeId ? await this.store.getPrototype(input.prototypeId) : null;
@@ -702,6 +733,9 @@ export class AntigravityDispatcher {
     const useBridge = Boolean(this.bridge?.isValidConversationId(targetConversationId));
     const isNewFrame = Boolean(options?.isNewFrame && prototype);
     const availablePrototypes = options?.availablePrototypes ?? [];
+    const selectedHintId = options?.selectedHintId ?? null;
+    const defVp = options?.defaultViewport ?? "desktop";
+    const defInteractive = options?.defaultInteractive !== false;
 
     let skillRoot = rawSkillRoot;
     let skillMdPath = `${rawSkillRoot}/SKILL.md`;
@@ -711,6 +745,7 @@ export class AntigravityDispatcher {
       ? this.store.prototypeHtmlPath(prototype.id).replace(/\\/g, "/")
       : null;
     let framesDir = this.store.prototypesDir.replace(/\\/g, "/");
+    let actionFile: string | null = null;
     const stagedAvailable = new Map<string, string>();
 
     if (useBridge && this.bridge) {
@@ -736,7 +771,11 @@ export class AntigravityDispatcher {
         }
       }
       framesDir = this.bridge.framesDir(targetConversationId).replace(/\\/g, "/");
+      actionFile = this.bridge.actionFilePath(targetConversationId).replace(/\\/g, "/");
     }
+
+    const isReadOnlyCmd =
+      input.command === "audit" || input.command === "critique" || input.command === "fix-slop";
 
     const lines: string[] = [
       `[Riquex Canvas — Impeccable /${input.command}${isNewFrame ? " · Nuevo frame" : ""}]`,
@@ -749,13 +788,16 @@ export class AntigravityDispatcher {
             })`
           ]
         : [
-            `Directorio de frames: ${framesDir}`,
+            `Directorio de frames: ${framesDir} (defaults: viewport=${defVp}, interactive=${defInteractive})`,
+            ...(actionFile ? [`Archivo de acciones/loaders: ${actionFile}`] : []),
             ...(availablePrototypes.length > 0
               ? [
-                  `Frames existentes (${availablePrototypes.length}, ninguno seleccionado):`,
+                  `Frames existentes (${availablePrototypes.length}):`,
                   ...availablePrototypes.map(
                     (ap, idx) =>
-                      `${idx + 1}. "${ap.title}" (${ap.viewport} ${ap.width}x${ap.height}) → ${
+                      `${idx + 1}. "${ap.title}" (\`${ap.id}\`, ${ap.viewport} ${ap.width}x${ap.height})${
+                        selectedHintId === ap.id ? " [SELECCIONADO]" : ""
+                      } → ${
                         stagedAvailable.get(ap.id) ??
                         this.store.prototypeHtmlPath(ap.id).replace(/\\/g, "/")
                       }`
@@ -773,16 +815,18 @@ export class AntigravityDispatcher {
       ``,
       `1. Lee \`${skillMdPath}\` y \`${refPath}\`${input.command === "fix-slop" ? ` (y \`${craftFloorPath}\`)` : ""} en paralelo.`,
       isNewFrame && filePath
-        ? `2. Escribe un único HTML autocontenido (Tailwind v4 + Lucide + Chart.js locales) directamente en \`${filePath}\` con \`write_file\` (Overwrite: true) siguiendo la dirección de \`/impeccable ${input.command}\` y la nota del usuario (el loader del canvas desaparecerá automáticamente al guardar).`
-        : input.command === "fix-slop"
-          ? `2. Inspecciona \`${filePath ?? "el frame correspondiente"}\` específicamente para **detectar tendencias de AI Slop** (clichés visuales de IA, gradientes/glows genéricos, tarjetas repetitivas, tipografía sin carácter, copy de relleno o baja artesanía) y responde con un diagnóstico estructurado + veredicto sin modificar el código todavía.`
-          : input.command === "audit" || input.command === "critique"
-            ? `2. Inspecciona \`${filePath ?? "el frame correspondiente"}\` y responde con el reporte estructurado de Impeccable sin modificar el código todavía.`
-            : input.command === "variants" && prototype
-              ? `2. Crea 3 variantes distintas en \`${framesDir}/${prototype.id}-v1/index.html\`, \`-v2/index.html\` y \`-v3/index.html\` con \`write_file\` (el canvas las detectará automáticamente).`
-              : filePath
-                ? `2. Aplica \`/impeccable ${input.command}\` directamente sobre \`${filePath}\` con \`edit_file\` (el canvas recargará en vivo al guardar).`
-                : `2. Si la nota pide un frame nuevo, créalo en \`${framesDir}/<slug>/index.html\` con \`write_file\`; si pide editar uno existente pero no está claro cuál, pregunta brevemente cuál frame modificar.`
+        ? `2. El loader del frame ya está activo en el canvas (NO escribas \`start_create\` en \`action.json\`). Escribe un único HTML autocontenido (Tailwind v4 + Lucide + Chart.js locales) directamente en \`${filePath}\` con \`write_file\` (Overwrite: true) siguiendo la dirección de \`/impeccable ${input.command}\` y la nota del usuario (el loader del canvas desaparecerá automáticamente al guardar).`
+        : isReadOnlyCmd && filePath
+          ? input.command === "fix-slop"
+            ? `2. Inspecciona \`${filePath}\` específicamente para **detectar tendencias de AI Slop** (clichés visuales de IA, gradientes/glows genéricos, tarjetas repetitivas, tipografía sin carácter, copy de relleno o baja artesanía) y responde con un diagnóstico estructurado + veredicto sin modificar el código todavía.`
+            : `2. Inspecciona \`${filePath}\` y responde con el reporte estructurado de Impeccable sin modificar el código todavía.`
+          : input.command === "variants" && prototype
+            ? `2. Primero escribe un array de 3 \`start_create\` en \`${actionFile ?? "action.json"}\` (slugs \`${prototype.id}-v1\`, \`-v2\`, \`-v3\`) y luego crea las 3 variantes en paralelo en \`${framesDir}/${prototype.id}-v1/index.html\`, \`-v2\` y \`-v3\`.`
+            : filePath
+              ? `2. Aplica \`/impeccable ${input.command}\` directamente sobre \`${filePath}\` con \`edit_file\` (el canvas recargará en vivo al guardar).`
+              : isReadOnlyCmd
+                ? `2. Identifica qué frame evaluar: escribe \`{"action":"start_edit","prototypeId":"<id>","label":"Auditando /${input.command}…"}\` en \`${actionFile ?? "action.json"}\` en paralelo con \`read_file\` del frame y devuelve el diagnóstico estructurado sin modificar el archivo (si es ambiguo, pregunta brevemente cuál evaluar).`
+                : `2. Decide tú si el usuario quiere **crear** un frame nuevo o **modificar** uno existente:\n   - **Crear:** escribe \`{"action":"start_create","slug":"<slug-nuevo>","title":"<Título>","viewport":"${defVp}","interactive":${defInteractive},"label":"Impeccable /${input.command}…"}\` en \`${actionFile ?? "action.json"}\` y luego escribe el HTML en \`${framesDir}/<slug-nuevo>/index.html\`.\n   - **Modificar:** escribe \`{"action":"start_edit","prototypeId":"<id>","label":"Impeccable /${input.command}…"}\` en \`${actionFile ?? "action.json"}\` en paralelo con \`read_file\` del frame y aplica \`edit_file\`.`
     ];
 
     try {

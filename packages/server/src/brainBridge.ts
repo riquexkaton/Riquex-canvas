@@ -59,7 +59,9 @@ export interface StagedCuratePaths {
 export interface ScratchActionRequest {
   action: string;
   prototypeId?: string;
+  slug?: string;
   title?: string;
+  label?: string;
   viewport?: "desktop" | "tablet" | "mobile" | "custom";
   width?: number;
   height?: number;
@@ -408,13 +410,32 @@ export class BrainBridge {
       const srcStat = await fsp.stat(src).catch(() => null);
       if (!srcStat || !srcStat.isFile()) continue;
       const dstStat = await fsp.stat(dst).catch(() => null);
-      if (!dstStat || srcStat.mtimeMs > dstStat.mtimeMs + 100) {
-        const content = await fsp.readFile(src, "utf-8").catch(() => null);
-        if (content !== null) {
-          this.recordStagedHash(conversationId, "frames", proto.id, content);
-          await fsp.mkdir(path.dirname(dst), { recursive: true });
-          await fsp.writeFile(dst, content, "utf-8");
+      if (dstStat && dstStat.isFile()) {
+        const [srcContent, dstContent] = await Promise.all([
+          fsp.readFile(src, "utf-8").catch(() => null),
+          fsp.readFile(dst, "utf-8").catch(() => null)
+        ]);
+        if (srcContent === null) continue;
+        // Never overwrite a real agent-written staged frame with a canonical skeleton loader
+        if (
+          dstContent &&
+          srcContent.includes('data-rq-loader="true"') &&
+          !dstContent.includes('data-rq-loader="true"')
+        ) {
+          await this.syncFrameFileToCanonical(conversationId, proto.id, "index.html", dst);
+          continue;
         }
+        if (srcStat.mtimeMs > dstStat.mtimeMs + 100 && dstContent !== srcContent) {
+          this.recordStagedHash(conversationId, "frames", proto.id, srcContent);
+          await fsp.writeFile(dst, srcContent, "utf-8");
+        }
+        continue;
+      }
+      const content = await fsp.readFile(src, "utf-8").catch(() => null);
+      if (content !== null) {
+        this.recordStagedHash(conversationId, "frames", proto.id, content);
+        await fsp.mkdir(path.dirname(dst), { recursive: true });
+        await fsp.writeFile(dst, content, "utf-8");
       }
     }
   }
@@ -766,10 +787,33 @@ export class BrainBridge {
     }
     const src = this.store.prototypeHtmlPath(prototypeId);
     if (fs.existsSync(src)) {
-      const content = await fsp.readFile(src, "utf-8");
-      this.recordStagedHash(conversationId, "frames", prototypeId, content);
+      const [srcStat, srcContent, dstStat] = await Promise.all([
+        fsp.stat(src).catch(() => null),
+        fsp.readFile(src, "utf-8"),
+        fsp.stat(dst).catch(() => null)
+      ]);
+      if (dstStat && dstStat.isFile()) {
+        const dstContent = await fsp.readFile(dst, "utf-8").catch(() => null);
+        const srcIsLoader = srcContent.includes('data-rq-loader="true"');
+        const dstIsLoader = dstContent ? dstContent.includes('data-rq-loader="true"') : false;
+        const dstHasUnsyncedAgentEdit =
+          Boolean(dstContent && dstContent.trim()) &&
+          !dstIsLoader &&
+          (srcIsLoader ||
+            ((srcStat ? dstStat.mtimeMs > srcStat.mtimeMs + 20 : false) &&
+              !this.matchesStagedHash(conversationId, "frames", prototypeId, dstContent!)));
+        if (dstHasUnsyncedAgentEdit) {
+          await this.syncFrameFileToCanonical(conversationId, prototypeId, "index.html", dst);
+          return toPosix(dst);
+        }
+        if (dstContent === srcContent) {
+          this.recordStagedHash(conversationId, "frames", prototypeId, srcContent);
+          return toPosix(dst);
+        }
+      }
+      this.recordStagedHash(conversationId, "frames", prototypeId, srcContent);
       await fsp.mkdir(path.dirname(dst), { recursive: true });
-      await fsp.writeFile(dst, content, "utf-8");
+      await fsp.writeFile(dst, srcContent, "utf-8");
     }
     return toPosix(dst);
   }

@@ -18,6 +18,7 @@ import {
 import { useShallow } from "zustand/react/shallow";
 import { useCanvasStore } from "../store/canvasStore";
 import { apiFetch, apiUrl } from "../lib/api";
+import { downloadPrototypeHtml } from "../lib/exportHtml";
 import { M3_EASE_EFFECTS, M3_SPRING_FAST, M3_SPRING_SPATIAL } from "../lib/motion";
 import { ConcaveCorner } from "./ConcaveCorner";
 import { Tooltip } from "./Tooltip";
@@ -132,23 +133,7 @@ export function InteractivePlayerModal() {
 
   const handleDownloadHtml = async () => {
     if (!prototype) return;
-    try {
-      const res = await apiFetch(`api/prototypes/${encodeURIComponent(prototype.id)}/html`);
-      if (!res.ok) throw new Error("read error");
-      const html = await res.text();
-      const blob = new Blob([html], { type: "text/html;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${prototype.id}.html`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      showToast(`Descargado ${prototype.id}.html`, "success");
-    } catch {
-      showToast("No se pudo descargar el HTML.", "warn");
-    }
+    await downloadPrototypeHtml(prototype, showToast);
   };
 
   const isPicking = mode === "pick";

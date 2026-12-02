@@ -13,13 +13,14 @@ import {
   MousePointerClick,
   Plus,
   Smartphone,
+  Sparkles,
   Wand2,
   X
 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import {
   IMPECCABLE_COMMANDS,
-  resolvePromptIntent,
+  isReadOnlyImpeccableCommand,
   type ImpeccableCommand,
   type PromptIntentMode
 } from "@riquex/shared";
@@ -96,7 +97,7 @@ export function BottomPromptBar() {
 
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
-  const [intentOverride, setIntentOverride] = useState<PromptIntentMode>("auto");
+  const [intentMode, setIntentMode] = useState<PromptIntentMode>("auto");
   const [manualTargetId, setManualTargetId] = useState<string | null>(null);
   const [targetMenuOpen, setTargetMenuOpen] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
@@ -166,6 +167,7 @@ export function BottomPromptBar() {
         : [],
     [prototypes, activeConversationId]
   );
+
   const selectedProto =
     selectedPrototypeIds.length === 1
       ? linkedPrototypes.find((p) => p.id === selectedPrototypeIds[0]) ??
@@ -173,8 +175,16 @@ export function BottomPromptBar() {
         null
       : null;
 
+  const manualTargetProto = manualTargetId
+    ? linkedPrototypes.find((p) => p.id === manualTargetId) ??
+      prototypes.find((p) => p.id === manualTargetId) ??
+      null
+    : null;
+
+  const explicitEditProto = intentMode === "edit" ? manualTargetProto ?? selectedProto : null;
+
   useEffect(() => {
-    setIntentOverride("auto");
+    setIntentMode("auto");
     setManualTargetId(null);
     setTargetMenuOpen(false);
   }, [selectedProto?.id, activeConversationId]);
@@ -197,37 +207,6 @@ export function BottomPromptBar() {
   const slashToken = isSlashMode ? trimmedStart.slice(1).split(/\s+/)[0].toLowerCase() : "";
   const slashRest = isSlashMode ? trimmedStart.slice(1 + slashToken.length).trim() : "";
 
-  const resolvedIntent = useMemo(
-    () =>
-      resolvePromptIntent({
-        prompt: isSlashMode ? slashRest : text,
-        selectedPrototype: selectedProto,
-        conversationPrototypes: linkedPrototypes,
-        intentOverride,
-        explicitTargetPrototypeId: manualTargetId ?? selectedProto?.id ?? null,
-        hasAttachments: attachments.length > 0,
-        hasPinnedReferences: pinnedRefObjects.length > 0
-      }),
-    [
-      isSlashMode,
-      slashRest,
-      text,
-      selectedProto,
-      linkedPrototypes,
-      intentOverride,
-      manualTargetId,
-      attachments.length,
-      pinnedRefObjects.length
-    ]
-  );
-
-  const targetProto = resolvedIntent.action === "edit" ? resolvedIntent.targetPrototype : null;
-  const activeForImpeccable =
-    resolvedIntent.action === "create"
-      ? null
-      : targetProto ?? selectedProto ?? (linkedPrototypes.length === 1 ? linkedPrototypes[0] : null);
-  const isPromptReady = Boolean(activeConversationId || agentapiAvailable);
-
   const matchingCommands = useMemo(() => {
     if (!isSlashMode) return [];
     return IMPECCABLE_COMMANDS.filter(
@@ -238,6 +217,8 @@ export function BottomPromptBar() {
         c.shortDesc.toLowerCase().includes(slashToken)
     ).slice(0, 5);
   }, [isSlashMode, slashToken]);
+
+  const isPromptReady = Boolean(activeConversationId || agentapiAvailable);
 
   useEffect(() => {
     if (!launcherOpen) return;
@@ -292,8 +273,8 @@ export function BottomPromptBar() {
     launcherOpen,
     text,
     attachments.length,
-    targetProto?.id,
-    resolvedIntent.action,
+    intentMode,
+    explicitEditProto?.id,
     targetMenuOpen,
     linkedPrototypes.length,
     pinnedRefObjects.length,
@@ -332,19 +313,29 @@ export function BottomPromptBar() {
     setAttachments((prev) => prev.filter((a) => a.id !== id));
   };
 
-  const executeImpeccableCommand = async (command: ImpeccableCommand, extraPrompt?: string) => {
-    const targetConvId = activeForImpeccable?.linkedConversationId ?? activeConversationId;
+  const executeImpeccableCommand = async (
+    command: ImpeccableCommand,
+    extraPrompt?: string,
+    rawTextOverride?: string
+  ) => {
+    const hintTarget = explicitEditProto ?? selectedProto;
+    const targetConvId = hintTarget?.linkedConversationId ?? activeConversationId;
     if (!targetConvId) {
       showToast("Vincula un frame al chat para ejecutar comandos de Impeccable.", "warn");
       return;
     }
+    if (isReadOnlyImpeccableCommand(command) && linkedPrototypes.length === 0 && !hintTarget) {
+      showToast(`Crea primero un frame para ejecutar /${command}.`, "warn");
+      return;
+    }
     if (sending) return;
-    const prevText = text;
-    const targetId = activeForImpeccable?.id ?? null;
-    const effectiveIntentMode = intentOverride;
+
+    const prevText = rawTextOverride ?? textareaRef.current?.value ?? text;
+    const targetId = intentMode === "create" ? null : hintTarget?.id ?? null;
+    const effectiveMode = intentMode;
 
     setText("");
-    setIntentOverride("auto");
+    setIntentMode("auto");
     setManualTargetId(null);
     setTargetMenuOpen(false);
     setLauncherOpen(false);
@@ -360,7 +351,7 @@ export function BottomPromptBar() {
           customPrompt: extraPrompt || undefined,
           viewport,
           interactive,
-          intentMode: effectiveIntentMode
+          intentMode: effectiveMode
         })
       });
       const data = await res.json().catch(() => ({}));
@@ -389,12 +380,25 @@ export function BottomPromptBar() {
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    const trimmed = text.trim();
+    const liveRawText = textareaRef.current?.value ?? text;
+    const trimmed = liveRawText.trim();
     if ((!trimmed && attachments.length === 0) || sending) return;
 
-    if (isSlashMode && matchingCommands.length > 0) {
-      await executeImpeccableCommand(matchingCommands[0].id, slashRest);
-      return;
+    const liveTrimmedStart = liveRawText.trimStart();
+    if (liveTrimmedStart.startsWith("/")) {
+      const liveToken = liveTrimmedStart.slice(1).split(/\s+/)[0].toLowerCase();
+      const liveRest = liveTrimmedStart.slice(1 + liveToken.length).trim();
+      const matchedCmd = IMPECCABLE_COMMANDS.find(
+        (c) =>
+          !liveToken ||
+          c.id.includes(liveToken) ||
+          c.label.toLowerCase().includes(liveToken) ||
+          c.shortDesc.toLowerCase().includes(liveToken)
+      );
+      if (matchedCmd) {
+        await executeImpeccableCommand(matchedCmd.id, liveRest, liveRawText);
+        return;
+      }
     }
 
     if (!isPromptReady) {
@@ -402,23 +406,22 @@ export function BottomPromptBar() {
       return;
     }
 
-    const prevText = text;
+    const prevText = liveRawText;
     const prevAttachments = attachments;
     const prevPinnedIds = [...pinnedReferenceIds];
-    const prevTargetTitle = targetProto?.title ?? null;
     const effectiveSelectedId =
-      intentOverride === "edit"
-        ? manualTargetId ?? selectedProto?.id ?? targetProto?.id ?? null
-        : intentOverride === "create"
-          ? selectedProto?.id ?? null
-          : manualTargetId ?? selectedProto?.id ?? null;
+      intentMode === "edit"
+        ? explicitEditProto?.id ?? null
+        : intentMode === "create"
+          ? null
+          : selectedProto?.id ?? null;
 
     const requestPayload = {
       conversationId: activeConversationId,
       prompt: trimmed,
       viewport,
       interactive,
-      intentMode: intentOverride,
+      intentMode,
       useCuratedReferences,
       pinnedReferenceIds: prevPinnedIds,
       referenceMode,
@@ -426,10 +429,10 @@ export function BottomPromptBar() {
       images: prevAttachments.map((a) => ({ name: a.name, dataUrl: a.dataUrl }))
     };
 
-    // Instant reset & collapse on submit so the input never lingers while dispatching
+    // Instant reset & collapse on submit
     setText("");
     setAttachments([]);
-    setIntentOverride("auto");
+    setIntentMode("auto");
     setManualTargetId(null);
     setTargetMenuOpen(false);
     clearPinnedReferences();
@@ -474,23 +477,21 @@ export function BottomPromptBar() {
           useCanvasStore.getState().requestFocusPrototype(createdList[0].id);
         }
         const editedTitle =
-          (typeof data.targetPrototype?.title === "string" && data.targetPrototype.title) ||
-          prevTargetTitle ||
-          null;
+          typeof data.targetPrototype?.title === "string" && data.targetPrototype.title
+            ? data.targetPrototype.title
+            : null;
         showToast(
           createdList.length > 1
             ? `Generando ${createdList.length} frames en paralelo…`
             : createdList.length === 1
               ? "Generando nuevo frame…"
-              : data.action === "ambiguous"
-                ? "Enviado a Antigravity (identificando frame objetivo)…"
-                : editedTitle
-                  ? `Editando "${editedTitle}"…`
-                  : "Enviado a Antigravity…",
+              : editedTitle
+                ? `Editando "${editedTitle}"…`
+                : "Enviado a Antigravity…",
           "success"
         );
       } else if (data.cancelled) {
-        // Already cancelled via the Detener button during the grace window
+        // Cancelled via Detener during grace window
       } else {
         setText((curr) => (curr ? curr : prevText));
         setAttachments((curr) => (curr.length > 0 ? curr : prevAttachments));
@@ -718,7 +719,7 @@ export function BottomPromptBar() {
                       {attachments.map((att) => (
                         <div
                           key={att.id}
-                          className="group relative h-12 w-12 overflow-hidden rounded-[12px] border border-[var(--cs-outline)] bg-[var(--cs-surface)]"
+                          className="group relative h-12 w-12 overflow-hidden rounded-[12px] bg-[var(--cs-surface)]"
                         >
                           <img
                             src={att.dataUrl}
@@ -753,7 +754,7 @@ export function BottomPromptBar() {
                       }
                     }}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.shiftKey) {
+                      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                         e.preventDefault();
                         void handleSubmit();
                       } else if (e.key === "Escape") {
@@ -765,66 +766,49 @@ export function BottomPromptBar() {
                       }
                     }}
                     placeholder={
-                      targetProto
-                        ? `¿Qué quieres cambiar en "${targetProto.title}"? (o usa /polish, /audit)…`
+                      explicitEditProto
+                        ? `¿Qué quieres cambiar en "${explicitEditProto.title}"? (o usa /polish, /audit)…`
                         : linkedPrototypes.length > 0
-                          ? "Describe un cambio (detecta el frame) o pide crear un nuevo diseño…"
+                          ? "Describe un cambio o pide un nuevo diseño (la IA decide)…"
                           : "Describe la página o dashboard (puedes pegar imágenes o usar /comandos)…"
                     }
                     className="w-full resize-none bg-transparent text-[12.5px] leading-relaxed text-[var(--cs-ink)] placeholder-[var(--cs-ink-3)] outline-none"
                   />
 
-                  {/* Inline disambiguation strip when user types an edit with 2+ frames and none selected */}
-                  {resolvedIntent.action === "ambiguous" &&
-                    !targetMenuOpen &&
-                    resolvedIntent.candidatePrototypes.length > 1 && (
-                      <div className="os-squircle flex flex-wrap items-center gap-1.5 rounded-[16px] bg-[var(--cs-surface)] px-2.5 py-2">
-                        <span className="text-[10.5px] font-medium text-[var(--cs-ink-2)]">
-                          ¿Qué frame modificar?
-                        </span>
-                        {resolvedIntent.candidatePrototypes.slice(0, 5).map((p) => (
-                          <button
-                            key={p.id}
-                            type="button"
-                            onClick={() => {
-                              setManualTargetId(p.id);
-                              setIntentOverride("edit");
-                              textareaRef.current?.focus();
-                            }}
-                            className="inline-flex h-6 max-w-[170px] items-center gap-1 rounded-full bg-[var(--cs-surface-high)] px-2.5 text-[10.5px] font-medium text-[var(--cs-ink)] transition hover:bg-[var(--cs-secondary-container)] hover:text-[var(--cs-on-secondary)]"
-                          >
-                            <AppWindow className="h-2.5 w-2.5 shrink-0 text-[var(--cs-primary)]" />
-                            <span className="truncate">{p.title}</span>
-                          </button>
-                        ))}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setManualTargetId(null);
-                            setIntentOverride("create");
-                            textareaRef.current?.focus();
-                          }}
-                          className="inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-[10.5px] font-medium text-[var(--cs-ink-2)] transition hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
-                        >
-                          <Plus className="h-2.5 w-2.5 shrink-0" />
-                          <span>Nuevo frame</span>
-                        </button>
-                      </div>
-                    )}
-
-                  {/* Inline borderless target switcher (Edit existing frame vs Create new frame) */}
+                  {/* Inline borderless target switcher (Auto · IA decide / Crear nuevo frame / Frame específico) */}
                   {targetMenuOpen && linkedPrototypes.length > 0 && (
-                    <div className="os-squircle flex max-h-[168px] flex-col gap-0.5 overflow-y-auto rounded-[18px] bg-[var(--cs-surface-high)] p-1.5">
+                    <div className="os-squircle flex max-h-[180px] flex-col gap-0.5 overflow-y-auto rounded-[18px] bg-[var(--cs-surface-high)] p-1.5">
                       <button
                         type="button"
                         onClick={() => {
                           setManualTargetId(null);
-                          setIntentOverride("create");
+                          setIntentMode("auto");
                           setTargetMenuOpen(false);
                           textareaRef.current?.focus();
                         }}
                         className={`os-squircle flex items-center justify-between gap-2 rounded-[11px] px-2.5 py-1.5 text-left text-[11px] font-medium transition ${
-                          resolvedIntent.action === "create"
+                          intentMode === "auto"
+                            ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
+                            : "text-[var(--cs-ink)] hover:bg-[var(--cs-surface-highest)]"
+                        }`}
+                      >
+                        <span className="flex items-center gap-2">
+                          <Sparkles className="h-3 w-3 shrink-0 text-[var(--cs-primary)]" />
+                          <span>Auto (la IA decide)</span>
+                        </span>
+                        {intentMode === "auto" && <Check className="h-3 w-3 shrink-0" />}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setManualTargetId(null);
+                          setIntentMode("create");
+                          setTargetMenuOpen(false);
+                          textareaRef.current?.focus();
+                        }}
+                        className={`os-squircle flex items-center justify-between gap-2 rounded-[11px] px-2.5 py-1.5 text-left text-[11px] font-medium transition ${
+                          intentMode === "create"
                             ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
                             : "text-[var(--cs-ink)] hover:bg-[var(--cs-surface-highest)]"
                         }`}
@@ -833,18 +817,18 @@ export function BottomPromptBar() {
                           <Plus className="h-3 w-3 shrink-0 text-[var(--cs-primary)]" />
                           <span>Crear nuevo frame</span>
                         </span>
-                        {resolvedIntent.action === "create" && <Check className="h-3 w-3 shrink-0" />}
+                        {intentMode === "create" && <Check className="h-3 w-3 shrink-0" />}
                       </button>
 
                       {linkedPrototypes.map((p) => {
-                        const isTarget = resolvedIntent.action === "edit" && targetProto?.id === p.id;
+                        const isTarget = intentMode === "edit" && explicitEditProto?.id === p.id;
                         return (
                           <button
                             key={p.id}
                             type="button"
                             onClick={() => {
                               setManualTargetId(p.id);
-                              setIntentOverride("edit");
+                              setIntentMode("edit");
                               setTargetMenuOpen(false);
                               textareaRef.current?.focus();
                             }}
@@ -892,32 +876,22 @@ export function BottomPromptBar() {
                         </button>
                       </Tooltip>
 
-                      {targetProto ? (
+                      {explicitEditProto ? (
                         <div className="flex h-7 max-w-[260px] items-center gap-0.5 rounded-full bg-[var(--cs-secondary-container)] pl-2.5 pr-1 text-[11px] font-medium text-[var(--cs-on-secondary)]">
                           <button
                             type="button"
-                            onClick={() => {
-                              if (linkedPrototypes.length > 0) setTargetMenuOpen((v) => !v);
-                            }}
-                            title={resolvedIntent.reason}
+                            onClick={() => setTargetMenuOpen((v) => !v)}
                             className="flex min-w-0 items-center gap-1"
                           >
-                            <span className="truncate">Editando: {targetProto.title}</span>
-                            {resolvedIntent.autoDetected && (
-                              <span className="shrink-0 rounded-full bg-[var(--cs-primary)]/20 px-1.5 py-[1px] font-mono text-[9px] font-semibold">
-                                Auto
-                              </span>
-                            )}
-                            {linkedPrototypes.length > 1 && (
-                              <ChevronDown className="h-3 w-3 shrink-0 opacity-75" />
-                            )}
+                            <span className="truncate">Editando: {explicitEditProto.title}</span>
+                            <ChevronDown className="h-3 w-3 shrink-0 opacity-75" />
                           </button>
                           <button
                             type="button"
-                            title="Crear frame nuevo en vez de editar"
+                            title="Volver a modo Auto (la IA decide)"
                             onClick={() => {
                               setManualTargetId(null);
-                              setIntentOverride("create");
+                              setIntentMode("auto");
                               setTargetMenuOpen(false);
                             }}
                             className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full hover:bg-[var(--cs-primary)]/20"
@@ -925,32 +899,40 @@ export function BottomPromptBar() {
                             <X className="h-3 w-3" />
                           </button>
                         </div>
-                      ) : resolvedIntent.action === "ambiguous" ? (
-                        <button
-                          type="button"
-                          onClick={() => setTargetMenuOpen((v) => !v)}
-                          className="flex h-7 items-center gap-1.5 rounded-full bg-[var(--cs-secondary-container)] px-2.5 text-[11px] font-medium text-[var(--cs-on-secondary)] transition hover:brightness-105"
-                        >
-                          <AppWindow className="h-3 w-3 shrink-0" />
-                          <span>Elegir frame</span>
-                          <ChevronDown className="h-3 w-3 shrink-0 opacity-80" />
-                        </button>
                       ) : (
                         <>
                           {linkedPrototypes.length > 0 && (
                             <Tooltip
-                              label="Destino: crear nuevo frame"
-                              description="Clic para cambiar y editar un frame existente"
+                              label={
+                                intentMode === "create"
+                                  ? "Destino: crear nuevo frame"
+                                  : "Destino: la IA decide crear o modificar"
+                              }
+                              description="Clic para elegir un frame específico o forzar nuevo frame"
                               placement="top"
                             >
                               <button
                                 type="button"
                                 onClick={() => setTargetMenuOpen((v) => !v)}
-                                className="flex h-7 items-center gap-1 rounded-full bg-[var(--cs-surface)] px-2.5 text-[10.5px] font-medium text-[var(--cs-ink-2)] transition hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                                className={`flex h-7 max-w-[180px] items-center gap-1 rounded-full px-2.5 text-[10.5px] font-medium transition ${
+                                  intentMode === "create"
+                                    ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)]"
+                                    : "bg-[var(--cs-surface)] text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                                }`}
                               >
-                                <Plus className="h-3 w-3 text-[var(--cs-primary)]" />
-                                <span>Nuevo</span>
-                                <ChevronDown className="h-3 w-3 opacity-70" />
+                                {intentMode === "create" ? (
+                                  <Plus className="h-3 w-3 shrink-0 text-[var(--cs-primary)]" />
+                                ) : (
+                                  <Sparkles className="h-3 w-3 shrink-0 text-[var(--cs-primary)]" />
+                                )}
+                                <span className="truncate">
+                                  {intentMode === "create"
+                                    ? "Nuevo"
+                                    : selectedProto
+                                      ? `Auto · ${selectedProto.title}`
+                                      : "Auto"}
+                                </span>
+                                <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
                               </button>
                             </Tooltip>
                           )}

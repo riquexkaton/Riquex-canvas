@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import chokidar from "chokidar";
-import { VIEWPORT_DIMENSIONS, WsEvent } from "@riquex/shared";
+import { PrototypeMeta, VIEWPORT_DIMENSIONS, WsEvent } from "@riquex/shared";
 import { CanvasStore, detectPrototypeMetaFromHtml } from "./store.js";
 
 export type PrototypeSuppressScope = "all" | "meta";
@@ -83,6 +83,8 @@ export function startPrototypeWatcher(
     getActiveConversationId?: () => string | null;
     onPrototypeDirDeleted?: (prototypeId: string) => void;
     onPrototypeChanged?: (prototypeId: string, linkedConversationId: string | null) => void;
+    shouldDeferCompletion?: (prototypeId: string, meta: PrototypeMeta) => boolean;
+    onDeferredFileChange?: (prototypeId: string, meta: PrototypeMeta) => void;
   }
 ) {
   const debounceMap = activeDebounceMap;
@@ -204,13 +206,19 @@ export function startPrototypeWatcher(
         const hasIndexHtml = nonMetaFiles.some(
           (f) => f === "index.html" || path.basename(f) === "index.html"
         );
+        const deferCompletion = Boolean(
+          options?.shouldDeferCompletion?.(prototypeId, meta)
+        );
+        let isLoaderHtml = false;
+        let metaChanged = false;
+
         if (hasIndexHtml) {
           const snippet = await fs
             .readFile(store.prototypeHtmlPath(prototypeId), "utf-8")
             .catch(() => "");
-          const isLoader = snippet.includes('data-rq-loader="true"');
+          isLoaderHtml = snippet.includes('data-rq-loader="true"');
 
-          if (!isLoader) {
+          if (!isLoaderHtml) {
             const patch: Partial<
               Pick<
                 typeof meta,
@@ -223,7 +231,7 @@ export function startPrototypeWatcher(
                 | "title"
               >
             > = {};
-            if (meta.generationStatus === "generating") {
+            if (meta.generationStatus === "generating" && !deferCompletion) {
               patch.generationStatus = "ready";
               patch.generationLabel = undefined;
             }
@@ -247,20 +255,42 @@ export function startPrototypeWatcher(
             }
             if (detected.explicitTitle && detected.explicitTitle !== meta.title) {
               patch.title = detected.explicitTitle;
+            } else if (
+              meta.generationStatus === "generating" &&
+              detected.htmlTitle &&
+              detected.htmlTitle !== meta.title
+            ) {
+              patch.title = detected.htmlTitle;
             }
             if (Object.keys(patch).length > 0) {
               suppressPrototypeWatcher(prototypeId, 400, "meta");
               const updated = await store.updatePrototype(prototypeId, patch);
-              if (updated) meta = updated;
+              if (updated) {
+                meta = updated;
+                metaChanged = true;
+              }
             }
 
-            // Auto-resolve any in_progress/queued comments for this frame when edited
-            suppressCommentsWatcher();
-            const resolvedComments = await store.resolveActiveCommentsForPrototype(prototypeId);
-            for (const c of resolvedComments) {
-              broadcast({ type: "comment:updated", comment: c });
+            // Auto-resolve active comments immediately only when NOT deferring to end-of-turn
+            if (!deferCompletion) {
+              suppressCommentsWatcher();
+              const resolvedComments = await store.resolveActiveCommentsForPrototype(prototypeId);
+              for (const c of resolvedComments) {
+                broadcast({ type: "comment:updated", comment: c });
+              }
             }
           }
+        }
+
+        if (deferCompletion) {
+          if (!isLoaderHtml) {
+            if (metaChanged) {
+              broadcast({ type: "prototype:updated", prototype: meta });
+            }
+            options?.onDeferredFileChange?.(prototypeId, meta);
+            options?.onPrototypeChanged?.(prototypeId, meta.linkedConversationId ?? null);
+          }
+          return;
         }
 
         broadcast({ type: "prototype:updated", prototype: meta });

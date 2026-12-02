@@ -32,6 +32,7 @@ import {
 } from "@riquex/shared";
 import { useCanvasStore } from "../store/canvasStore";
 import { apiFetch } from "../lib/api";
+import { downloadPrototypeHtml } from "../lib/exportHtml";
 import { M3_SPRING_FAST } from "../lib/motion";
 
 interface ContextMenuProps {
@@ -51,7 +52,9 @@ export function ContextMenu({ onNewPrototypeAt }: ContextMenuProps) {
     activeConversationId,
     pinnedReferenceIds,
     prototypeReferenceMap,
+    selectedPrototypeIds,
     setContextMenu,
+    setSelectedPrototypeIds,
     setMode,
     setDraftComment,
     setPlayingPrototypeId,
@@ -67,7 +70,9 @@ export function ContextMenu({ onNewPrototypeAt }: ContextMenuProps) {
       activeConversationId: s.activeConversationId,
       pinnedReferenceIds: s.pinnedReferenceIds,
       prototypeReferenceMap: s.prototypeReferenceMap,
+      selectedPrototypeIds: s.selectedPrototypeIds,
       setContextMenu: s.setContextMenu,
+      setSelectedPrototypeIds: s.setSelectedPrototypeIds,
       setMode: s.setMode,
       setDraftComment: s.setDraftComment,
       setPlayingPrototypeId: s.setPlayingPrototypeId,
@@ -99,8 +104,14 @@ export function ContextMenu({ onNewPrototypeAt }: ContextMenuProps) {
   const isAnyGenerating = prototypes.some((p) => p.generationStatus === "generating");
   if (!contextMenu || isAnyGenerating) return <AnimatePresence />;
 
+  const visiblePrototypes = activeConversationId
+    ? prototypes.filter((p) => p.linkedConversationId === activeConversationId)
+    : [];
+
   const menuWidth = 256;
-  const menuHeight = contextMenu.kind === "node" ? 584 : 148;
+  const focusListHeight =
+    visiblePrototypes.length > 0 ? 34 + Math.min(184, visiblePrototypes.length * 32) : 0;
+  const menuHeight = contextMenu.kind === "node" ? 584 : 138 + focusListHeight;
   const left = Math.max(10, Math.min(contextMenu.screenX, window.innerWidth - menuWidth - 10));
   const top = Math.max(10, Math.min(contextMenu.screenY, window.innerHeight - menuHeight - 10));
 
@@ -163,6 +174,55 @@ export function ContextMenu({ onNewPrototypeAt }: ContextMenuProps) {
               <Maximize2 className="h-3.5 w-3.5 text-[var(--cs-ink-2)]" />
               <span>Centrar vista</span>
             </button>
+
+            {visiblePrototypes.length > 0 && (
+              <>
+                <div className="my-1 h-px bg-[var(--cs-outline)]/60" />
+                <div className="flex items-center justify-between px-2.5 py-0.5 text-[9.5px] font-medium text-[var(--cs-ink-3)]">
+                  <span>Enfocar frame</span>
+                  <span className="font-mono opacity-80">{visiblePrototypes.length}</span>
+                </div>
+                <div className="flex max-h-[184px] flex-col gap-0.5 overflow-y-auto">
+                  {visiblePrototypes.map((frame) => {
+                    const isSelected = selectedPrototypeIds.includes(frame.id);
+                    const VpIcon =
+                      frame.viewport === "mobile"
+                        ? Smartphone
+                        : frame.viewport === "tablet"
+                          ? Tablet
+                          : Monitor;
+                    return (
+                      <button
+                        key={frame.id}
+                        type="button"
+                        onClick={() => {
+                          close();
+                          setSelectedPrototypeIds([frame.id]);
+                          requestFocusPrototype(frame.id);
+                        }}
+                        className={`${ITEM_CLASS} ${
+                          isSelected
+                            ? "bg-[var(--cs-secondary-container)] text-[var(--cs-on-secondary)] hover:bg-[var(--cs-secondary-container)]"
+                            : ""
+                        }`}
+                      >
+                        <Focus
+                          className={`h-3.5 w-3.5 shrink-0 ${
+                            isSelected ? "text-[var(--cs-on-secondary)]" : "text-[var(--cs-primary)]"
+                          }`}
+                        />
+                        <span className="min-w-0 flex-1 truncate">{frame.title}</span>
+                        <VpIcon
+                          className={`h-3 w-3 shrink-0 ${
+                            isSelected ? "opacity-80" : "text-[var(--cs-ink-3)]"
+                          }`}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
           </div>
         </motion.div>
       </AnimatePresence>
@@ -198,18 +258,7 @@ export function ContextMenu({ onNewPrototypeAt }: ContextMenuProps) {
 
   const downloadHtml = async () => {
     close();
-    const res = await apiFetch(`api/prototypes/${proto.id}/html`);
-    if (res.ok) {
-      const blob = new Blob([await res.text()], { type: "text/html;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${proto.id}.html`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-    }
+    await downloadPrototypeHtml(proto, showToast);
   };
 
   const duplicate = async () => {
@@ -539,12 +588,13 @@ export function ContextMenu({ onNewPrototypeAt }: ContextMenuProps) {
             type="button"
             onClick={() => {
               close();
+              setSelectedPrototypeIds([proto.id]);
               requestFocusPrototype(proto.id);
             }}
             className={ITEM_CLASS}
           >
             <Focus className="h-3.5 w-3.5 text-[var(--cs-ink-2)]" />
-            <span>Centrar frame</span>
+            <span>Enfocar frame</span>
           </button>
 
           <div className="my-0.5 h-px bg-[var(--cs-outline)]/60" />

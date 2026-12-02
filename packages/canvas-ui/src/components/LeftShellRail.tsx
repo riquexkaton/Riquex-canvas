@@ -56,6 +56,7 @@ export function LeftShellRail() {
     helpOpen,
     settingsOpen,
     referencesOpen,
+    playingPrototypeId,
     pinnedReferencesCount,
     curatingReferencesCount,
     activeConversationId,
@@ -75,6 +76,7 @@ export function LeftShellRail() {
       helpOpen: s.helpOpen,
       settingsOpen: s.settingsOpen,
       referencesOpen: s.referencesOpen,
+      playingPrototypeId: s.playingPrototypeId,
       pinnedReferencesCount: s.pinnedReferenceIds.length,
       curatingReferencesCount: s.curatingReferenceIds.length,
       activeConversationId: s.activeConversationId,
@@ -89,6 +91,8 @@ export function LeftShellRail() {
       requestFocusPrototype: s.requestFocusPrototype
     }))
   );
+
+  const isExtendedView = Boolean(playingPrototypeId);
 
   const visiblePrototypes = activeConversationId
     ? prototypes.filter((p) => p.linkedConversationId === activeConversationId)
@@ -175,18 +179,27 @@ export function LeftShellRail() {
       <div className="flex flex-col items-center gap-1.5">
         <Tooltip
           label="Comentarios"
-          description={openCommentsCount > 0 ? `${openCommentsCount} abiertos` : "Ver hilos y lotes"}
+          description={
+            isExtendedView
+              ? "Sal de la vista extendida para abrir comentarios"
+              : openCommentsCount > 0
+                ? `${openCommentsCount} abiertos`
+                : "Ver hilos y lotes"
+          }
           placement="right"
         >
           <motion.button
-            whileTap={{ scale: 0.88 }}
+            whileTap={isExtendedView ? undefined : { scale: 0.88 }}
             transition={M3_SPRING_FAST}
             type="button"
-            onClick={() => toggleTab("comments")}
-            className={`relative flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
-              topDrawerTab === "comments"
+            disabled={isExtendedView}
+            onClick={() => {
+              if (!isExtendedView) toggleTab("comments");
+            }}
+            className={`relative flex h-8 w-8 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+              !isExtendedView && topDrawerTab === "comments"
                 ? "bg-[var(--cs-primary)] text-[var(--cs-on-primary)]"
-                : "bg-[var(--cs-surface)] text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                : "bg-[var(--cs-surface)] text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)] disabled:hover:bg-[var(--cs-surface)] disabled:hover:text-[var(--cs-ink-2)]"
             }`}
           >
             <MessageSquare className="h-3.5 w-3.5" />
@@ -198,13 +211,20 @@ export function LeftShellRail() {
           </motion.button>
         </Tooltip>
 
-        <Tooltip label="Centrar canvas" placement="right">
+        <Tooltip
+          label="Centrar canvas"
+          description={isExtendedView ? "Disponible en el lienzo principal" : undefined}
+          placement="right"
+        >
           <motion.button
-            whileTap={{ scale: 0.88 }}
+            whileTap={isExtendedView ? undefined : { scale: 0.88 }}
             transition={M3_SPRING_FAST}
             type="button"
-            onClick={() => void fitView({ padding: 0.16, duration: 320 })}
-            className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--cs-ink-2)] transition-colors hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+            disabled={isExtendedView}
+            onClick={() => {
+              if (!isExtendedView) void fitView({ padding: 0.16, duration: 320 });
+            }}
+            className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--cs-ink-2)] transition-colors hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-[var(--cs-ink-2)]"
           >
             <Maximize2 className="h-3.5 w-3.5" />
           </motion.button>
@@ -213,21 +233,26 @@ export function LeftShellRail() {
         <Tooltip
           label="Biblioteca de Referencias"
           description={
-            pinnedReferencesCount > 0
-              ? `${pinnedReferencesCount} fijada${pinnedReferencesCount > 1 ? "s" : ""} para el próximo diseño`
-              : "Explora tus referencias curadas o extrae secciones desde una URL"
+            isExtendedView
+              ? "Sal de la vista extendida para abrir referencias"
+              : pinnedReferencesCount > 0
+                ? `${pinnedReferencesCount} fijada${pinnedReferencesCount > 1 ? "s" : ""} para el próximo diseño`
+                : "Explora tus referencias curadas o extrae secciones desde una URL"
           }
           placement="right"
         >
           <motion.button
-            whileTap={{ scale: 0.88 }}
+            whileTap={isExtendedView ? undefined : { scale: 0.88 }}
             transition={M3_SPRING_FAST}
             type="button"
-            onClick={() => setReferencesOpen(!referencesOpen)}
-            className={`relative flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
-              referencesOpen
+            disabled={isExtendedView}
+            onClick={() => {
+              if (!isExtendedView) setReferencesOpen(!referencesOpen);
+            }}
+            className={`relative flex h-8 w-8 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+              !isExtendedView && referencesOpen
                 ? "bg-[var(--cs-primary)] text-[var(--cs-on-primary)]"
-                : "text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                : "text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)] disabled:hover:bg-transparent disabled:hover:text-[var(--cs-ink-2)]"
             }`}
           >
             <Bookmark className="h-3.5 w-3.5" />
@@ -246,18 +271,25 @@ export function LeftShellRail() {
 
         <Tooltip
           label="Ajustes y color"
-          description="Color OKLCH personalizado, frames y preferencias"
+          description={
+            isExtendedView
+              ? "Sal de la vista extendida para abrir ajustes"
+              : "Color OKLCH personalizado, frames y preferencias"
+          }
           placement="right"
         >
           <motion.button
-            whileTap={{ scale: 0.88 }}
+            whileTap={isExtendedView ? undefined : { scale: 0.88 }}
             transition={M3_SPRING_FAST}
             type="button"
-            onClick={() => setSettingsOpen(!settingsOpen)}
-            className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
-              settingsOpen
+            disabled={isExtendedView}
+            onClick={() => {
+              if (!isExtendedView) setSettingsOpen(!settingsOpen);
+            }}
+            className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+              !isExtendedView && settingsOpen
                 ? "bg-[var(--cs-primary)] text-[var(--cs-on-primary)]"
-                : "text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                : "text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)] disabled:hover:bg-transparent disabled:hover:text-[var(--cs-ink-2)]"
             }`}
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -266,18 +298,25 @@ export function LeftShellRail() {
 
         <Tooltip
           label="Ayudas de Impeccable"
-          description="Comandos opcionales (/polish, /audit, /bolder, /distill…) bajo demanda"
+          description={
+            isExtendedView
+              ? "Sal de la vista extendida para abrir Impeccable"
+              : "Comandos opcionales (/polish, /audit, /bolder, /distill…) bajo demanda"
+          }
           placement="right"
         >
           <motion.button
-            whileTap={{ scale: 0.88 }}
+            whileTap={isExtendedView ? undefined : { scale: 0.88 }}
             transition={M3_SPRING_FAST}
             type="button"
-            onClick={() => setHelpOpen(!helpOpen)}
-            className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
-              helpOpen
+            disabled={isExtendedView}
+            onClick={() => {
+              if (!isExtendedView) setHelpOpen(!helpOpen);
+            }}
+            className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+              !isExtendedView && helpOpen
                 ? "bg-[var(--cs-primary)] text-[var(--cs-on-primary)]"
-                : "text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)]"
+                : "text-[var(--cs-ink-2)] hover:bg-[var(--cs-surface-high)] hover:text-[var(--cs-ink)] disabled:hover:bg-transparent disabled:hover:text-[var(--cs-ink-2)]"
             }`}
           >
             <CircleHelp className="h-3.5 w-3.5" />

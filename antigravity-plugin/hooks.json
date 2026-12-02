@@ -4,7 +4,7 @@
       {
         "type": "command",
         "command": "node ./hooks/on-pre-invocation.mjs",
-        "timeout": 4
+        "timeout": 5
       }
     ],
     "Stop": [

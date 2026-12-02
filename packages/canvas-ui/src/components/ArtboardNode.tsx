@@ -106,6 +106,13 @@ export const ArtboardNode = memo(function ArtboardNode({
     [allComments, prototype.id]
   );
 
+  const [displayedToken, setDisplayedToken] = useState(reloadToken);
+  const [loadedToken, setLoadedToken] = useState(reloadToken);
+  const holdLoaderForReloadRef = useRef(false);
+  const lastLoaderKindRef = useRef<"create" | "edit">("create");
+  const loadSettleTimerRef = useRef<number | null>(null);
+  const loadSafetyTimerRef = useRef<number | null>(null);
+
   useEffect(() => {
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
@@ -115,7 +122,7 @@ export const ArtboardNode = memo(function ArtboardNode({
       .filter((c) => c.anchorType === "dom" && c.dom?.selector)
       .map((c) => ({ commentId: c.id, selector: c.dom!.selector }));
     win.postMessage({ type: "rq:track-selectors", selectors }, "*");
-  }, [mode, comments, prototype.id, reloadToken]);
+  }, [mode, comments, prototype.id, displayedToken]);
 
   const patchPrototype = async (patch: Partial<PrototypeMeta>) => {
     const res = await apiFetch(`api/prototypes/${prototype.id}`, {
@@ -215,24 +222,7 @@ export const ArtboardNode = memo(function ArtboardNode({
   const isFidelityCheck = isGenerating && genLabel.startsWith("Verificando fidelidad");
   const isScanningOp = isReviewing || isFidelityCheck;
   const isStatic = prototype.interactive === false;
-  const effectiveHeight =
-    isStatic && !isGenerating && contentHeight ? Math.max(320, contentHeight) : prototype.height;
 
-  useEffect(() => {
-    const win = iframeRef.current?.contentWindow;
-    if (!win) return;
-    win.postMessage(
-      {
-        type: "rq:set-full-height",
-        enabled: isStatic && !isGenerating,
-        baseViewportHeight: prototype.height
-      },
-      "*"
-    );
-  }, [isStatic, isGenerating, prototype.height, reloadToken]);
-  const workingCount = comments.filter(
-    (c) => c.status === "in_progress" || c.status === "queued"
-  ).length;
   const activeOperation = useMemo<null | {
     kind: "scan" | "edit" | "create";
     badge: string;
@@ -290,18 +280,107 @@ export const ArtboardNode = memo(function ArtboardNode({
         detail: "IA generando diseño del frame…"
       };
     }
-    if (workingCount > 0) {
-      return {
-        kind: "edit",
-        badge: workingCount === 1 ? "Comentario" : `${workingCount} comentarios`,
-        detail:
-          workingCount === 1
-            ? "IA aplicando comentario en este frame…"
-            : `IA aplicando ${workingCount} comentarios…`
-      };
-    }
     return null;
-  }, [reviewing, isGenerating, genLabel, workingCount, prototype.viewport]);
+  }, [reviewing, isGenerating, genLabel, prototype.viewport]);
+
+  if (isGenerating && !isScanningOp) {
+    holdLoaderForReloadRef.current = true;
+    lastLoaderKindRef.current = activeOperation?.kind === "create" ? "create" : "edit";
+  }
+
+  const hasPendingIframeLoad = reloadToken !== loadedToken;
+  const isHoldingLoaderForPaint =
+    !isGenerating && holdLoaderForReloadRef.current && hasPendingIframeLoad;
+  const showMorphLoader = (isGenerating && !isScanningOp) || isHoldingLoaderForPaint;
+  const morphKind: "create" | "edit" = isGenerating
+    ? activeOperation?.kind === "create"
+      ? "create"
+      : "edit"
+    : lastLoaderKindRef.current;
+
+  const effectiveHeight =
+    isStatic && !isGenerating && !isHoldingLoaderForPaint && contentHeight
+      ? Math.max(320, contentHeight)
+      : prototype.height;
+
+  // Hold iframe navigation until generation completes so intermediate edits never flicker
+  useEffect(() => {
+    if (isGenerating) return;
+    if (displayedToken !== reloadToken) {
+      setDisplayedToken(reloadToken);
+    } else if (loadedToken === reloadToken) {
+      holdLoaderForReloadRef.current = false;
+    }
+  }, [isGenerating, reloadToken, displayedToken, loadedToken]);
+
+  // Safety fallback in case iframe onLoad never fires (e.g. blocked external resource)
+  useEffect(() => {
+    if (displayedToken === loadedToken) return;
+    if (loadSafetyTimerRef.current !== null) {
+      window.clearTimeout(loadSafetyTimerRef.current);
+    }
+    loadSafetyTimerRef.current = window.setTimeout(() => {
+      loadSafetyTimerRef.current = null;
+      holdLoaderForReloadRef.current = false;
+      setLoadedToken(displayedToken);
+    }, 1800);
+    return () => {
+      if (loadSafetyTimerRef.current !== null) {
+        window.clearTimeout(loadSafetyTimerRef.current);
+        loadSafetyTimerRef.current = null;
+      }
+    };
+  }, [displayedToken, loadedToken]);
+
+  useEffect(() => {
+    return () => {
+      if (loadSettleTimerRef.current !== null) window.clearTimeout(loadSettleTimerRef.current);
+      if (loadSafetyTimerRef.current !== null) window.clearTimeout(loadSafetyTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    win.postMessage(
+      {
+        type: "rq:set-full-height",
+        enabled: isStatic && !isGenerating,
+        baseViewportHeight: prototype.height
+      },
+      "*"
+    );
+  }, [isStatic, isGenerating, prototype.height, displayedToken]);
+
+  const handleIframeLoad = () => {
+    const win = iframeRef.current?.contentWindow;
+    if (win) {
+      const bridgeMode = mode === "move" ? "interact" : mode;
+      win.postMessage({ type: "rq:set-mode", mode: bridgeMode, prototypeId: prototype.id }, "*");
+      const selectors = comments
+        .filter((c) => c.anchorType === "dom" && c.dom?.selector)
+        .map((c) => ({ commentId: c.id, selector: c.dom!.selector }));
+      win.postMessage({ type: "rq:track-selectors", selectors }, "*");
+      win.postMessage(
+        {
+          type: "rq:set-full-height",
+          enabled: isStatic && !isGenerating,
+          baseViewportHeight: prototype.height
+        },
+        "*"
+      );
+    }
+    if (displayedToken === loadedToken) return;
+    if (loadSettleTimerRef.current !== null) {
+      window.clearTimeout(loadSettleTimerRef.current);
+    }
+    // Brief paint settle so Tailwind v4 browser JIT & Lucide finish styling behind the loader
+    loadSettleTimerRef.current = window.setTimeout(() => {
+      loadSettleTimerRef.current = null;
+      holdLoaderForReloadRef.current = false;
+      setLoadedToken(displayedToken);
+    }, 150);
+  };
   const isMoveMode = mode === "move";
   const blockIframePointer = (mode !== "pick" && mode !== "free-pin") || draggingNode;
   const shellFill = selected || Boolean(activeOperation) ? "var(--cs-surface-high)" : "var(--cs-surface)";
@@ -510,8 +589,9 @@ export const ArtboardNode = memo(function ArtboardNode({
           <iframe
             ref={iframeRef}
             data-prototype-id={prototype.id}
-            key={`${prototype.id}-${reloadToken}`}
-            src={apiUrl(`preview/${prototype.id}/?rq_static=1&v=${reloadToken}`)}
+            key={prototype.id}
+            src={apiUrl(`preview/${prototype.id}/?rq_static=1&v=${displayedToken}`)}
+            onLoad={handleIframeLoad}
             title={prototype.title}
             scrolling="no"
             className={`h-full w-full border-0 bg-[var(--cs-canvas)] ${
@@ -531,32 +611,46 @@ export const ArtboardNode = memo(function ArtboardNode({
             </div>
           )}
 
-          {isGenerating &&
-            (genLabel === "Editando…" ||
-              genLabel.startsWith("Impeccable") ||
-              genLabel.startsWith("Auditando")) && (
-            <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-[var(--cs-canvas)]/50 backdrop-blur-[2.5px]">
-              <motion.svg
-                animate={{ rotate: 360 }}
-                transition={{ duration: 4.5, repeat: Infinity, ease: "linear" }}
-                viewBox="0 0 100 100"
-                className="h-24 w-24 overflow-visible"
-                aria-hidden="true"
+          <AnimatePresence>
+            {showMorphLoader && (
+              <motion.div
+                key="morph-loader"
+                initial={{ opacity: morphKind === "create" ? 1 : 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.2, ease: "easeOut" }}
+                className={`pointer-events-none absolute inset-0 z-20 flex items-center justify-center ${
+                  morphKind === "create"
+                    ? "bg-[var(--cs-canvas)]"
+                    : "bg-[var(--cs-canvas)]/50 backdrop-blur-[2.5px]"
+                }`}
               >
-                <path fill="var(--cs-primary)" d={MORPH_SHAPES[0]}>
-                  <animate
-                    attributeName="d"
-                    dur="4.5s"
-                    repeatCount="indefinite"
-                    calcMode="spline"
-                    keyTimes="0;0.2;0.4;0.6;0.8;1"
-                    keySplines="0.45 0 0.2 1;0.45 0 0.2 1;0.45 0 0.2 1;0.45 0 0.2 1;0.45 0 0.2 1"
-                    values={MORPH_VALUES}
-                  />
-                </path>
-              </motion.svg>
-            </div>
-          )}
+                <motion.svg
+                  animate={{ rotate: 360 }}
+                  transition={{ duration: 4.5, repeat: Infinity, ease: "linear" }}
+                  viewBox="0 0 100 100"
+                  className={
+                    morphKind === "create" && prototype.viewport !== "mobile"
+                      ? "h-28 w-28 overflow-visible"
+                      : "h-24 w-24 overflow-visible"
+                  }
+                  aria-hidden="true"
+                >
+                  <path fill="var(--cs-primary)" d={MORPH_SHAPES[0]}>
+                    <animate
+                      attributeName="d"
+                      dur="4.5s"
+                      repeatCount="indefinite"
+                      calcMode="spline"
+                      keyTimes="0;0.2;0.4;0.6;0.8;1"
+                      keySplines="0.45 0 0.2 1;0.45 0 0.2 1;0.45 0 0.2 1;0.45 0 0.2 1;0.45 0 0.2 1"
+                      values={MORPH_VALUES}
+                    />
+                  </path>
+                </motion.svg>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           <AnimatePresence>
             {activeOperation && (
@@ -658,6 +752,10 @@ export const ArtboardNode = memo(function ArtboardNode({
                     }
                   };
 
+                  const isWorking = comment.status === "in_progress";
+                  const isQueued = comment.status === "queued";
+                  const isActiveComment = isWorking || isQueued;
+
                   return (
                     <motion.button
                       key={comment.id}
@@ -669,6 +767,20 @@ export const ArtboardNode = memo(function ArtboardNode({
                       whileTap={{ scale: 0.92 }}
                       transition={M3_SPRING_FAST}
                       type="button"
+                      aria-label={
+                        isWorking
+                          ? `IA aplicando comentario #${index + 1}`
+                          : isQueued
+                            ? `Comentario #${index + 1} en cola`
+                            : `Comentario #${index + 1}`
+                      }
+                      title={
+                        isWorking
+                          ? `IA trabajando en comentario #${index + 1}`
+                          : isQueued
+                            ? `Comentario #${index + 1} en cola`
+                            : undefined
+                      }
                       onPointerDown={handlePinPointerDown}
                       onPointerMove={handlePinPointerMove}
                       onPointerUp={handlePinPointerUp}
@@ -687,12 +799,89 @@ export const ArtboardNode = memo(function ArtboardNode({
                         x: "-50%",
                         y: "-50%"
                       }}
-                      className={`nodrag nopan os-squircle pointer-events-auto absolute flex h-8 min-w-8 cursor-grab items-center justify-center rounded-[15px] border-[2.5px] px-2 font-mono text-[11px] font-semibold transition-colors active:cursor-grabbing ${pinToneClass(
-                        comment.status,
-                        isSelected
-                      )}`}
+                      className={
+                        isActiveComment
+                          ? "nodrag nopan pointer-events-auto absolute flex h-9 w-9 cursor-grab items-center justify-center rounded-full border-0 bg-transparent p-0 font-mono text-[11px] font-semibold active:cursor-grabbing"
+                          : `nodrag nopan os-squircle pointer-events-auto absolute flex h-8 min-w-8 cursor-grab items-center justify-center rounded-[15px] border-[2.5px] px-2 font-mono text-[11px] font-semibold transition-colors active:cursor-grabbing ${pinToneClass(
+                              comment.status,
+                              isSelected
+                            )}`
+                      }
                     >
-                      <span>{index + 1}</span>
+                      {isActiveComment ? (
+                        <>
+                          {isWorking && (
+                            <span
+                              className="pointer-events-none absolute -inset-1 rounded-full bg-[var(--cs-primary)]/18 animate-pulse"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <svg
+                            viewBox="0 0 36 36"
+                            className="pointer-events-none absolute inset-0 h-full w-full"
+                            aria-hidden="true"
+                          >
+                            <circle
+                              cx="18"
+                              cy="18"
+                              r="16"
+                              fill="none"
+                              stroke="var(--cs-primary)"
+                              strokeOpacity="0.22"
+                              strokeWidth="2.75"
+                            />
+                          </svg>
+                          {isWorking ? (
+                            <motion.svg
+                              viewBox="0 0 36 36"
+                              animate={{ rotate: 360 }}
+                              transition={{ duration: 0.95, repeat: Infinity, ease: "linear" }}
+                              className="pointer-events-none absolute inset-0 h-full w-full"
+                              aria-hidden="true"
+                            >
+                              <circle
+                                cx="18"
+                                cy="18"
+                                r="16"
+                                fill="none"
+                                stroke="var(--cs-primary)"
+                                strokeWidth="2.75"
+                                strokeLinecap="round"
+                                strokeDasharray="34 67"
+                              />
+                            </motion.svg>
+                          ) : (
+                            <svg
+                              viewBox="0 0 36 36"
+                              className="pointer-events-none absolute inset-0 h-full w-full animate-pulse"
+                              aria-hidden="true"
+                            >
+                              <circle
+                                cx="18"
+                                cy="18"
+                                r="16"
+                                fill="none"
+                                stroke="var(--cs-primary)"
+                                strokeOpacity="0.72"
+                                strokeWidth="2.25"
+                                strokeLinecap="round"
+                                strokeDasharray="5 5"
+                              />
+                            </svg>
+                          )}
+                          <span
+                            className={`relative z-10 flex h-[26px] w-[26px] items-center justify-center rounded-full transition-colors ${
+                              isSelected
+                                ? "bg-[var(--cs-primary)] text-[var(--cs-on-primary)]"
+                                : "bg-[var(--cs-shell)] text-[var(--cs-ink)]"
+                            }`}
+                          >
+                            {index + 1}
+                          </span>
+                        </>
+                      ) : (
+                        <span>{index + 1}</span>
+                      )}
                     </motion.button>
                   );
                 })}

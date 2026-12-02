@@ -69,7 +69,7 @@ async function main() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body,
-          signal: AbortSignal.timeout(1100)
+          signal: AbortSignal.timeout(3200)
         });
         if (!res.ok) continue;
         const data = await res.json().catch(() => null);

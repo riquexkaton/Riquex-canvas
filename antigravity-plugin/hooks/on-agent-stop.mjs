@@ -54,7 +54,7 @@ async function main() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body,
-          signal: AbortSignal.timeout(1200)
+          signal: AbortSignal.timeout(3200)
         }).catch(() => {})
       )
     );
