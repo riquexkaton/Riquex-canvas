@@ -678,7 +678,13 @@ export class AntigravityDispatcher {
   /**
    * On-demand Impeccable skill command dispatch (outside the core generation loop).
    */
-  async dispatchImpeccable(input: ImpeccableRunInput): Promise<DispatchResult> {
+  async dispatchImpeccable(
+    input: ImpeccableRunInput,
+    options?: {
+      isNewFrame?: boolean;
+      availablePrototypes?: PrototypeMeta[];
+    }
+  ): Promise<DispatchResult> {
     const prototype = input.prototypeId ? await this.store.getPrototype(input.prototypeId) : null;
     const targetConversationId =
       input.conversationId ?? prototype?.linkedConversationId ?? null;
@@ -694,6 +700,8 @@ export class AntigravityDispatcher {
     const cmdInfo =
       IMPECCABLE_COMMANDS.find((c) => c.id === input.command) || IMPECCABLE_COMMANDS[0];
     const useBridge = Boolean(this.bridge?.isValidConversationId(targetConversationId));
+    const isNewFrame = Boolean(options?.isNewFrame && prototype);
+    const availablePrototypes = options?.availablePrototypes ?? [];
 
     let skillRoot = rawSkillRoot;
     let skillMdPath = `${rawSkillRoot}/SKILL.md`;
@@ -703,6 +711,7 @@ export class AntigravityDispatcher {
       ? this.store.prototypeHtmlPath(prototype.id).replace(/\\/g, "/")
       : null;
     let framesDir = this.store.prototypesDir.replace(/\\/g, "/");
+    const stagedAvailable = new Map<string, string>();
 
     if (useBridge && this.bridge) {
       const filesToStage = ["SKILL.md", `reference/${cmdInfo.referenceFile}`];
@@ -722,19 +731,38 @@ export class AntigravityDispatcher {
         filePath = await this.bridge.stagePrototype(targetConversationId, prototype.id);
       } else {
         await this.bridge.watchConversation(targetConversationId);
+        for (const ap of availablePrototypes) {
+          stagedAvailable.set(ap.id, await this.bridge.stagePrototype(targetConversationId, ap.id));
+        }
       }
       framesDir = this.bridge.framesDir(targetConversationId).replace(/\\/g, "/");
     }
 
     const lines: string[] = [
-      `[Riquex Canvas — Impeccable /${input.command}]`,
+      `[Riquex Canvas — Impeccable /${input.command}${isNewFrame ? " · Nuevo frame" : ""}]`,
       `Skill opcional: ${skillMdPath}`,
       `Referencia del comando: ${refPath}`,
       ...(prototype && filePath
         ? [
-            `Archivo: ${filePath} (frame "${prototype.title}", ${prototype.viewport} ${prototype.width}x${prototype.height})`
+            `Archivo${isNewFrame ? " (loader activo en el canvas)" : ""}: ${filePath} (frame "${prototype.title}", ${prototype.viewport} ${prototype.width}x${prototype.height} · ${
+              prototype.interactive === false ? "Estático" : "Interactivo"
+            })`
           ]
-        : [`Directorio de frames: ${framesDir}`]),
+        : [
+            `Directorio de frames: ${framesDir}`,
+            ...(availablePrototypes.length > 0
+              ? [
+                  `Frames existentes (${availablePrototypes.length}, ninguno seleccionado):`,
+                  ...availablePrototypes.map(
+                    (ap, idx) =>
+                      `${idx + 1}. "${ap.title}" (${ap.viewport} ${ap.width}x${ap.height}) → ${
+                        stagedAvailable.get(ap.id) ??
+                        this.store.prototypeHtmlPath(ap.id).replace(/\\/g, "/")
+                      }`
+                  )
+                ]
+              : [])
+          ]),
       ...(input.dom
         ? [
             `Elemento DOM objetivo: <${input.dom.tagName}> | selector: \`${input.dom.selector}\``,
@@ -744,13 +772,17 @@ export class AntigravityDispatcher {
       ...(input.customPrompt?.trim() ? [``, `Nota del usuario: ${input.customPrompt.trim()}`] : []),
       ``,
       `1. Lee \`${skillMdPath}\` y \`${refPath}\`${input.command === "fix-slop" ? ` (y \`${craftFloorPath}\`)` : ""} en paralelo.`,
-      input.command === "fix-slop"
-        ? `2. Inspecciona \`${filePath ?? "el frame"}\` específicamente para **detectar tendencias de AI Slop** (clichés visuales de IA, gradientes/glows genéricos, tarjetas repetitivas, tipografía sin carácter, copy de relleno o baja artesanía) y responde con un diagnóstico estructurado + veredicto sin modificar el código todavía.`
-        : input.command === "audit" || input.command === "critique"
-          ? `2. Inspecciona \`${filePath ?? "el frame"}\` y responde con el reporte estructurado de Impeccable sin modificar el código todavía.`
-          : input.command === "variants" && prototype
-            ? `2. Crea 3 variantes distintas en \`${framesDir}/${prototype.id}-v1/index.html\`, \`-v2/index.html\` y \`-v3/index.html\` con \`write_file\` (el canvas las detectará automáticamente).`
-            : `2. Aplica \`/impeccable ${input.command}\` directamente sobre \`${filePath ?? "el frame"}\` con \`edit_file\` (el canvas recargará en vivo al guardar).`
+      isNewFrame && filePath
+        ? `2. Escribe un único HTML autocontenido (Tailwind v4 + Lucide + Chart.js locales) directamente en \`${filePath}\` con \`write_file\` (Overwrite: true) siguiendo la dirección de \`/impeccable ${input.command}\` y la nota del usuario (el loader del canvas desaparecerá automáticamente al guardar).`
+        : input.command === "fix-slop"
+          ? `2. Inspecciona \`${filePath ?? "el frame correspondiente"}\` específicamente para **detectar tendencias de AI Slop** (clichés visuales de IA, gradientes/glows genéricos, tarjetas repetitivas, tipografía sin carácter, copy de relleno o baja artesanía) y responde con un diagnóstico estructurado + veredicto sin modificar el código todavía.`
+          : input.command === "audit" || input.command === "critique"
+            ? `2. Inspecciona \`${filePath ?? "el frame correspondiente"}\` y responde con el reporte estructurado de Impeccable sin modificar el código todavía.`
+            : input.command === "variants" && prototype
+              ? `2. Crea 3 variantes distintas en \`${framesDir}/${prototype.id}-v1/index.html\`, \`-v2/index.html\` y \`-v3/index.html\` con \`write_file\` (el canvas las detectará automáticamente).`
+              : filePath
+                ? `2. Aplica \`/impeccable ${input.command}\` directamente sobre \`${filePath}\` con \`edit_file\` (el canvas recargará en vivo al guardar).`
+                : `2. Si la nota pide un frame nuevo, créalo en \`${framesDir}/<slug>/index.html\` con \`write_file\`; si pide editar uno existente pero no está claro cuál, pregunta brevemente cuál frame modificar.`
     ];
 
     try {

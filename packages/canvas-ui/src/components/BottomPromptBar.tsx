@@ -191,10 +191,16 @@ export function BottomPromptBar() {
     [pinnedReferenceIds, references]
   );
 
+  // Optional `/command` Impeccable autocomplete (runs ONLY when user types `/`)
+  const trimmedStart = text.trimStart();
+  const isSlashMode = trimmedStart.startsWith("/");
+  const slashToken = isSlashMode ? trimmedStart.slice(1).split(/\s+/)[0].toLowerCase() : "";
+  const slashRest = isSlashMode ? trimmedStart.slice(1 + slashToken.length).trim() : "";
+
   const resolvedIntent = useMemo(
     () =>
       resolvePromptIntent({
-        prompt: text,
+        prompt: isSlashMode ? slashRest : text,
         selectedPrototype: selectedProto,
         conversationPrototypes: linkedPrototypes,
         intentOverride,
@@ -203,6 +209,8 @@ export function BottomPromptBar() {
         hasPinnedReferences: pinnedRefObjects.length > 0
       }),
     [
+      isSlashMode,
+      slashRest,
       text,
       selectedProto,
       linkedPrototypes,
@@ -214,14 +222,11 @@ export function BottomPromptBar() {
   );
 
   const targetProto = resolvedIntent.action === "edit" ? resolvedIntent.targetPrototype : null;
-  const activeForImpeccable = targetProto ?? selectedProto ?? linkedPrototypes[0] ?? null;
+  const activeForImpeccable =
+    resolvedIntent.action === "create"
+      ? null
+      : targetProto ?? selectedProto ?? (linkedPrototypes.length === 1 ? linkedPrototypes[0] : null);
   const isPromptReady = Boolean(activeConversationId || agentapiAvailable);
-
-  // Optional `/command` Impeccable autocomplete (runs ONLY when user types `/`)
-  const trimmedStart = text.trimStart();
-  const isSlashMode = trimmedStart.startsWith("/");
-  const slashToken = isSlashMode ? trimmedStart.slice(1).split(/\s+/)[0].toLowerCase() : "";
-  const slashRest = isSlashMode ? trimmedStart.slice(1 + slashToken.length).trim() : "";
 
   const matchingCommands = useMemo(() => {
     if (!isSlashMode) return [];
@@ -328,16 +333,19 @@ export function BottomPromptBar() {
   };
 
   const executeImpeccableCommand = async (command: ImpeccableCommand, extraPrompt?: string) => {
-    if (!activeForImpeccable?.linkedConversationId && !activeConversationId) {
+    const targetConvId = activeForImpeccable?.linkedConversationId ?? activeConversationId;
+    if (!targetConvId) {
       showToast("Vincula un frame al chat para ejecutar comandos de Impeccable.", "warn");
       return;
     }
     if (sending) return;
     const prevText = text;
     const targetId = activeForImpeccable?.id ?? null;
-    const targetConvId = activeForImpeccable?.linkedConversationId ?? activeConversationId;
+    const effectiveIntentMode = intentOverride;
 
     setText("");
+    setIntentOverride("auto");
+    setManualTargetId(null);
     setTargetMenuOpen(false);
     setLauncherOpen(false);
     setSending(true);
@@ -349,12 +357,24 @@ export function BottomPromptBar() {
           command,
           prototypeId: targetId,
           conversationId: targetConvId,
-          customPrompt: extraPrompt || undefined
+          customPrompt: extraPrompt || undefined,
+          viewport,
+          interactive,
+          intentMode: effectiveIntentMode
         })
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.dispatched) {
-        showToast(`Impeccable /${command} enviado a Antigravity`, "success");
+        if (data.prototype && typeof data.prototype.id === "string") {
+          useCanvasStore.getState().upsertPrototype(data.prototype);
+          useCanvasStore.getState().requestFocusPrototype(data.prototype.id);
+        }
+        showToast(
+          data.isNewFrame
+            ? `Generando nuevo frame con Impeccable /${command}…`
+            : `Impeccable /${command} enviado a Antigravity`,
+          "success"
+        );
       } else {
         setText((curr) => (curr ? curr : prevText));
         showToast(data.reason || "No se pudo ejecutar Impeccable.", "warn");

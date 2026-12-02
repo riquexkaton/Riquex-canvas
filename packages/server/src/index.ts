@@ -981,12 +981,73 @@ app.post("/api/hooks/pre-invocation", async (c) => {
   if (slashCmd) {
     const cmdInfo =
       IMPECCABLE_COMMANDS.find((cmd) => cmd.id === slashCmd.command) ?? IMPECCABLE_COMMANDS[0];
-    const targetProto = selectedPrototype ?? convProtos[0] ?? null;
     const isReadOnlyCmd =
       slashCmd.command === "audit" ||
       slashCmd.command === "critique" ||
       slashCmd.command === "fix-slop";
-    if (targetProto) {
+    const slashRest = slashCmd.rest.trim();
+    const slashIntent = slashRest
+      ? resolvePromptIntent({
+          prompt: slashRest,
+          selectedPrototype,
+          conversationPrototypes: convProtos,
+          hasPinnedReferences: pinnedIds.length > 0
+        })
+      : null;
+    const isCreateSlash =
+      slashCmd.command === "craft" ||
+      Boolean(slashRest && slashIntent && slashIntent.action === "create");
+
+    let targetProto = isCreateSlash
+      ? null
+      : slashIntent?.action === "edit" && slashIntent.targetPrototype
+        ? slashIntent.targetPrototype
+        : selectedPrototype ?? (convProtos.length === 1 ? convProtos[0] : null);
+
+    let createdSlashProto: (typeof convProtos)[number] | null = null;
+    if (isCreateSlash) {
+      const inferredViewport: "desktop" | "tablet" | "mobile" =
+        /\b(m[oó]vil|mobile|iphone|ios|android|pantalla\s+de\s+app|app\s+m[oó]vil)\b/i.test(slashRest)
+          ? "mobile"
+          : /\b(tablet|ipad)\b/i.test(slashRest)
+            ? "tablet"
+            : /\b(desktop|escritorio)\b/i.test(slashRest)
+              ? "desktop"
+              : uiCtx?.promptViewport ?? "desktop";
+      const dims = VIEWPORT_DIMENSIONS[inferredViewport];
+      const isStaticPrompt =
+        /\b(no\s+interactiv[oa]s?|est[aá]tic[oa]s?|sin\s+interacci[oó]n|sin\s+interactividad|non-?interactive|static\s+frame)\b/i.test(
+          slashRest
+        );
+      const interactive = isStaticPrompt ? false : uiCtx?.promptInteractive ?? true;
+      const frameTitle =
+        (slashRest.split(/\r?\n/)[0].replace(/\s+/g, " ").slice(0, 42).trim() ||
+          `Impeccable /${slashCmd.command}`);
+      const currentSettings = await store.readSettings();
+      createdSlashProto = await store.createPrototype({
+        title: frameTitle,
+        description: slashRest.slice(0, 160),
+        html: buildSkeletonHtml(frameTitle, {
+          subtitle: `Impeccable /${slashCmd.command}…`,
+          viewport: inferredViewport,
+          accentHue: currentSettings.accentHue,
+          accentIntensity: currentSettings.accentIntensity
+        }),
+        viewport: inferredViewport,
+        interactive,
+        width: dims.width,
+        height: dims.height,
+        linkedConversationId: convId,
+        generationStatus: "generating",
+        generationLabel: `Impeccable /${slashCmd.command}…`
+      });
+      clearPrototypeCancelled(createdSlashProto.id);
+      nativePreCreatedSkeletonIds.add(createdSlashProto.id);
+      suppressPrototypeWatcher(createdSlashProto.id, 400);
+      broadcast({ type: "prototype:updated", prototype: createdSlashProto });
+      broadcast({ type: "canvas:focus", prototypeId: createdSlashProto.id });
+      targetProto = createdSlashProto;
+    } else if (targetProto) {
       const active = await store.updatePrototype(targetProto.id, {
         generationStatus: "generating",
         generationLabel: isReadOnlyCmd
@@ -999,6 +1060,7 @@ app.post("/api/hooks/pre-invocation", async (c) => {
         armOperationSafetyTimer(targetProto.id, isReadOnlyCmd ? 45_000 : 120_000, convId);
       }
     }
+
     const rawSkillRoot = resolveImpeccableRoot();
     const filesToStage = ["SKILL.md", `reference/${cmdInfo.referenceFile}`];
     if (slashCmd.command === "fix-slop") {
@@ -1016,21 +1078,25 @@ app.post("/api/hooks/pre-invocation", async (c) => {
       : null;
 
     const msgLines = [
-      `[Riquex Canvas — Contexto nativo: Impeccable /${slashCmd.command}]`,
+      `[Riquex Canvas — Contexto nativo: Impeccable /${slashCmd.command}${createdSlashProto ? " · Nuevo frame" : ""}]`,
       `Skill: ${skillMdPath} | Referencia: ${refPath}${
         slashCmd.command === "fix-slop" ? ` | Craft floor: ${craftFloorPath}` : ""
       }`,
       ...(targetProto && filePath
         ? [
-            `Frame objetivo: "${targetProto.title}" (${targetProto.viewport} ${targetProto.width}x${targetProto.height}) → ${filePath}`
+            `Frame objetivo${createdSlashProto ? " (loader activo ya creado en el canvas)" : ""}: "${targetProto.title}" (${targetProto.viewport} ${targetProto.width}x${targetProto.height}) → ${filePath}`
           ]
         : [`Directorio de frames: ${framesDir}`]),
-      `Lee las guías de Impeccable arriba en paralelo y aplica /${slashCmd.command}${
-        isReadOnlyCmd
-          ? " devolviendo el diagnóstico estructurado sin modificar el archivo todavía."
-          : slashCmd.command === "variants" && targetProto
-            ? ` creando 3 variantes en paralelo en ${framesDir}/${targetProto.id}-v1/index.html, -v2 y -v3.`
-            : " directamente sobre el archivo del frame con edit_file."
+      `Lee las guías de Impeccable arriba en paralelo y ${
+        createdSlashProto && filePath
+          ? `escribe el nuevo HTML autocontenido directamente en \`${filePath}\` con \`write_file\` (Overwrite: true) siguiendo /${slashCmd.command} para reemplazar el loader en vivo.`
+          : isReadOnlyCmd
+            ? `aplica /${slashCmd.command} devolviendo el diagnóstico estructurado sin modificar el archivo todavía.`
+            : slashCmd.command === "variants" && targetProto
+              ? `crea 3 variantes en paralelo en ${framesDir}/${targetProto.id}-v1/index.html, -v2 y -v3.`
+              : filePath
+                ? `aplica /${slashCmd.command} directamente sobre \`${filePath}\` con \`edit_file\`.`
+                : `si la nota pide un frame nuevo créalo en ${framesDir}/<slug>/index.html; si es edición sobre varios frames, confirma cuál modificar.`
       }`
     ];
 
@@ -1741,24 +1807,120 @@ app.post("/api/impeccable/run", async (c) => {
   if (!parsed.success) {
     return c.json({ error: parsed.error.flatten() }, 400);
   }
-  const targetProtoId = parsed.data.prototypeId ?? null;
   const cmd = parsed.data.command;
+  const customPrompt = parsed.data.customPrompt?.trim() ?? "";
   const isReadOnlyCmd = cmd === "audit" || cmd === "critique" || cmd === "fix-slop";
-  if (targetProtoId) {
-    const label = isReadOnlyCmd ? `Auditando /${cmd}…` : `Impeccable /${cmd}…`;
-    const active = await store.updatePrototype(targetProtoId, {
+  const convId = parsed.data.conversationId ?? lastActiveConversationId ?? null;
+  if (convId) lastActiveConversationId = convId;
+
+  const [explicitProto, allProtos] = await Promise.all([
+    parsed.data.prototypeId ? store.getPrototype(parsed.data.prototypeId) : Promise.resolve(null),
+    store.listPrototypes()
+  ]);
+  const convProtos = convId
+    ? allProtos.filter((p) => p.linkedConversationId === convId && !isPrototypeCancelled(p.id))
+    : [];
+
+  const resolvedIntent = customPrompt
+    ? resolvePromptIntent({
+        prompt: customPrompt,
+        selectedPrototype: explicitProto,
+        conversationPrototypes: convProtos,
+        intentOverride: parsed.data.intentMode ?? "auto",
+        explicitTargetPrototypeId: explicitProto?.id ?? null
+      })
+    : null;
+
+  const shouldCreateNewFrame =
+    !parsed.data.dom &&
+    (cmd === "craft" ||
+      parsed.data.intentMode === "create" ||
+      Boolean(customPrompt && resolvedIntent && resolvedIntent.action === "create"));
+
+  let createdNewProto: (typeof convProtos)[number] | null = null;
+  let targetProtoId: string | null = null;
+
+  if (shouldCreateNewFrame) {
+    const inferredViewport: "desktop" | "tablet" | "mobile" =
+      parsed.data.viewport && parsed.data.viewport !== "custom"
+        ? parsed.data.viewport
+        : /\b(m[oó]vil|mobile|iphone|ios|android|pantalla\s+de\s+app|app\s+m[oó]vil)\b/i.test(
+              customPrompt
+            )
+          ? "mobile"
+          : /\b(tablet|ipad)\b/i.test(customPrompt)
+            ? "tablet"
+            : "desktop";
+    const dims = VIEWPORT_DIMENSIONS[inferredViewport];
+    const isStaticPrompt =
+      /\b(no\s+interactiv[oa]s?|est[aá]tic[oa]s?|sin\s+interacci[oó]n|sin\s+interactividad|non-?interactive|static\s+frame)\b/i.test(
+        customPrompt
+      );
+    const interactive = parsed.data.interactive === false ? false : !isStaticPrompt;
+    const frameTitle =
+      customPrompt.split(/\r?\n/)[0].replace(/\s+/g, " ").slice(0, 42).trim() ||
+      `Impeccable /${cmd}`;
+    const currentSettings = await store.readSettings();
+    createdNewProto = await store.createPrototype({
+      title: frameTitle,
+      description: customPrompt.slice(0, 160),
+      html: buildSkeletonHtml(frameTitle, {
+        subtitle: `Impeccable /${cmd}…`,
+        viewport: inferredViewport,
+        accentHue: currentSettings.accentHue,
+        accentIntensity: currentSettings.accentIntensity
+      }),
+      viewport: inferredViewport,
+      interactive,
+      width: dims.width,
+      height: dims.height,
+      linkedConversationId: convId,
       generationStatus: "generating",
-      generationLabel: label
+      generationLabel: `Impeccable /${cmd}…`
     });
-    if (active) {
-      suppressPrototypeWatcher(targetProtoId, 400, "meta");
-      broadcast({ type: "prototype:updated", prototype: active });
+    clearPrototypeCancelled(createdNewProto.id);
+    suppressPrototypeWatcher(createdNewProto.id, 400);
+    broadcast({ type: "prototype:updated", prototype: createdNewProto });
+    broadcast({ type: "canvas:focus", prototypeId: createdNewProto.id });
+    targetProtoId = createdNewProto.id;
+  } else {
+    const resolvedTarget =
+      resolvedIntent?.action === "edit" && resolvedIntent.targetPrototype
+        ? resolvedIntent.targetPrototype
+        : explicitProto ?? (convProtos.length === 1 ? convProtos[0] : null);
+    targetProtoId = resolvedTarget?.id ?? null;
+
+    if (targetProtoId) {
+      const label = isReadOnlyCmd ? `Auditando /${cmd}…` : `Impeccable /${cmd}…`;
+      const active = await store.updatePrototype(targetProtoId, {
+        generationStatus: "generating",
+        generationLabel: label
+      });
+      if (active) {
+        suppressPrototypeWatcher(targetProtoId, 400, "meta");
+        broadcast({ type: "prototype:updated", prototype: active });
+      }
     }
   }
 
-  const result = await dispatcher.dispatchImpeccable(parsed.data);
+  const result = await dispatcher.dispatchImpeccable(
+    {
+      ...parsed.data,
+      prototypeId: targetProtoId,
+      conversationId: convId
+    },
+    {
+      isNewFrame: Boolean(createdNewProto),
+      availablePrototypes: !targetProtoId ? convProtos : []
+    }
+  );
 
-  if (targetProtoId) {
+  if (createdNewProto) {
+    if (!result.dispatched || isPrototypeCancelled(createdNewProto.id)) {
+      await deletePrototypeCompletely(createdNewProto.id, { preferredConvId: convId });
+      createdNewProto = null;
+    }
+  } else if (targetProtoId) {
     if (!result.dispatched) {
       clearOperationSafetyTimer(targetProtoId);
       const reverted = await store.updatePrototype(targetProtoId, {
@@ -1773,11 +1935,20 @@ app.post("/api/impeccable/run", async (c) => {
       armOperationSafetyTimer(
         targetProtoId,
         isReadOnlyCmd ? 45_000 : 120_000,
-        result.conversationId ?? parsed.data.conversationId ?? lastActiveConversationId
+        result.conversationId ?? convId
       );
     }
   }
-  return c.json(result, result.dispatched ? 200 : 409);
+
+  void brainBridge.refreshWatchedContexts(result.conversationId ?? convId).catch(() => {});
+  return c.json(
+    {
+      ...result,
+      prototype: createdNewProto,
+      isNewFrame: Boolean(createdNewProto)
+    },
+    result.dispatched ? 200 : 409
+  );
 });
 
 // Curated Global Design Reference Library API (Biblioteca de Buen Gusto)
